@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 const rooms = new Map();
+const minPlayersPerRoom = 2;
 const maxPlayersPerRoom = 4;
 const maxNicknameLength = 20;
 const roomCodePattern = /^[0-9a-f]{6}$/i;
@@ -43,9 +44,10 @@ const generateRoomCode = () => {
 const serializeRoom = ({ code, status, players }) => ({
   code,
   status,
-  players: players.map(({ id, nickname }) => ({
+  players: players.map(({ id, nickname, ready }) => ({
     id,
     nickname,
+    ready,
   })),
 });
 
@@ -67,6 +69,7 @@ const createPlayer = (nickname) => ({
   id: randomUUID(),
   nickname,
   sessionToken: randomBytes(32).toString('hex'),
+  ready: false,
 });
 
 export const createRoom = (nickname) => {
@@ -143,6 +146,66 @@ export const setRoomStatus = (code, status) => {
   }
 
   room.status = status;
+
+  return serializeRoom(room);
+};
+
+export const setPlayerReady = (code, playerId, ready) => {
+  const room = findRoom(code);
+
+  if (room.status !== 'waiting') {
+    throw new RoomError('Room is not waiting', 409);
+  }
+
+  if (typeof ready !== 'boolean') {
+    throw new RoomError('Ready status must be a boolean');
+  }
+
+  const player = room.players.find(
+    ({ id }) => id === playerId,
+  );
+
+  if (!player) {
+    throw new RoomError('Player not found', 404);
+  }
+
+  player.ready = ready;
+
+  return serializeRoom(room);
+};
+
+export const startGame = (
+  code,
+  playerId,
+  connectedPlayerIds,
+) => {
+  const room = findRoom(code);
+
+  if (!room.players.some(({ id }) => id === playerId)) {
+    throw new RoomError('Player not found', 404);
+  }
+
+  if (room.status !== 'waiting') {
+    throw new RoomError('Room is not waiting', 409);
+  }
+
+  if (room.players.length < minPlayersPerRoom) {
+    throw new RoomError('At least two players are required', 409);
+  }
+
+  if (!room.players.every(({ ready }) => ready)) {
+    throw new RoomError('All players must be ready', 409);
+  }
+
+  if (
+    !room.players.every(
+      ({ id }) => connectedPlayerIds.includes(id),
+    )
+  ) {
+    throw new RoomError('All players must be connected', 409);
+  }
+
+  room.status = 'playing';
 
   return serializeRoom(room);
 };
