@@ -1,92 +1,115 @@
-import { useEffect, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import MainMenu from './components/MainMenu';
 import Lobby from './components/Lobby';
 import GameScene from './game/GameScene';
-import {
-  createRoom,
-  getRoomInfo,
-  joinRoom,
-} from './services/roomApi';
+import { createRoom, joinRoom } from './services/roomApi';
 import createSocket from './services/socket';
 
 const roomCodePattern = /^[0-9a-f]{6}$/i;
-const refreshInterval = 2000;
+const actionTimeout = 5000;
 
 const App = function App() {
+  const socketRef = useRef(null);
+
   const [session, setSession] = useState(null);
   const [room, setRoom] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isPlayingLocal, setIsPlayingLocal] = useState(false);
+  const [isConnected, setIsConnected] = useState(false);
+  const [isActionPending, setIsActionPending] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState('');
   const [error, setError] = useState('');
 
-  // Connect to the room after a successful REST request.
+  // Clear the current room session and return to the main menu.
+  const endSession = useCallback((message = '') => {
+    socketRef.current = null;
+
+    setSession(null);
+    setRoom(null);
+    setIsConnected(false);
+    setIsActionPending(false);
+    setConnectionStatus('');
+    setError(message);
+  }, []);
+
+  // Connect to the room and listen for server updates.
   useEffect(() => {
     if (!session) {
       return undefined;
     }
 
     const socket = createSocket(session);
-    const controller = new AbortController();
-
-    let refreshId;
+    socketRef.current = socket;
 
     const handleConnect = () => {
+      setIsConnected(true);
       setConnectionStatus('Connected to server');
     };
 
     const handleDisconnect = () => {
-      setConnectionStatus('Disconnected from server');
+      if (socketRef.current === socket) {
+        endSession('Disconnected from server');
+      }
     };
 
     const handleConnectError = (connectionError) => {
-      setConnectionStatus(connectionError.message);
+      if (socketRef.current === socket) {
+        endSession(connectionError.message);
+      }
     };
 
-    // Temporarily refresh room information through the REST API.
-    const refreshRoom = async () => {
-      try {
-        const updatedRoom = await getRoomInfo(
-          session.roomCode,
-          controller.signal,
-        );
-
-        if (!controller.signal.aborted) {
-          setRoom(updatedRoom);
-          setError('');
-        }
-      } catch (requestError) {
-        if (!controller.signal.aborted) {
-          setError(requestError.message);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          refreshId = window.setTimeout(
-            refreshRoom,
-            refreshInterval,
-          );
-        }
+    const handleRoomUpdate = (updatedRoom) => {
+      if (socketRef.current !== socket) {
+        return;
       }
+
+      if (updatedRoom.code !== session.roomCode) {
+        return;
+      }
+
+      const isMember = updatedRoom.players.some(
+        ({ id }) => id === session.playerId,
+      );
+
+      if (!isMember) {
+        endSession('You are no longer in the room');
+        return;
+      }
+
+      setRoom(updatedRoom);
+    };
+
+    const handleGameStarted = (updatedRoom) => {
+      handleRoomUpdate(updatedRoom);
     };
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('connect_error', handleConnectError);
+    socket.on('room:update', handleRoomUpdate);
+    socket.on('game:started', handleGameStarted);
 
     socket.connect();
-    refreshRoom();
 
     return () => {
-      controller.abort();
-      window.clearTimeout(refreshId);
-
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
       socket.off('connect_error', handleConnectError);
+      socket.off('room:update', handleRoomUpdate);
+      socket.off('game:started', handleGameStarted);
+
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
 
       socket.disconnect();
     };
-  }, [session]);
+  }, [session, endSession]);
 
   // Create or join a room using the existing REST APIs.
   const enterRoom = async (requestRoom) => {
@@ -97,6 +120,7 @@ const App = function App() {
       const result = await requestRoom();
 
       setRoom(result.room);
+      setIsConnected(false);
       setConnectionStatus('Connecting to server...');
 
       setSession({
@@ -141,22 +165,93 @@ const App = function App() {
     await enterRoom(() => joinRoom(roomCode, nickname));
   };
 
-  if (isPlayingLocal) {
+  // Send a room action and handle its acknowledgment.
+  const sendRoomAction = (eventName, ...args) => {
+    const socket = socketRef.current;
+
+    if (!socket?.connected) {
+      setError('Not connected to server');
+      return;
+    }
+
+    if (isActionPending) {
+      return;
+    }
+
+    setIsActionPending(true);
+    setError('');
+
+    socket.timeout(actionTimeout).emit(
+      eventName,
+      ...args,
+      (requestError, response) => {
+        if (socketRef.current !== socket) {
+          return;
+        }
+
+        setIsActionPending(false);
+
+        if (requestError) {
+          setError('Server response timed out');
+          return;
+        }
+
+        if (!response?.ok) {
+          setError(response?.error || 'Room operation failed');
+          return;
+        }
+
+        if (eventName === 'room:leave') {
+          endSession();
+        }
+      },
+    );
+  };
+
+  const handleReady = (ready) => {
+    sendRoomAction('player:ready', ready);
+  };
+
+  const handleStartGame = () => {
+    sendRoomAction('game:start');
+  };
+
+  const handleLeaveRoom = () => {
+    sendRoomAction('room:leave');
+  };
+
+  const isPlayingMultiplayer = session && room?.status === 'playing';
+
+  if (isPlayingLocal || isPlayingMultiplayer) {
     return (
       <main>
         <GameScene />
 
         <div className="game-title">
           <h1>3D Bomberman</h1>
-          <p>Local Game Prototype</p>
+
+          <p>
+            {isPlayingLocal
+              ? 'Local Game Prototype'
+              : `Room: ${room.code}`}
+          </p>
+
+          {error && (
+            <p className="error-message" role="alert">
+              {error}
+            </p>
+          )}
         </div>
 
         <button
           type="button"
           className="back-to-menu"
-          onClick={() => setIsPlayingLocal(false)}
+          disabled={!isPlayingLocal && (!isConnected || isActionPending)}
+          onClick={isPlayingLocal
+            ? () => setIsPlayingLocal(false)
+            : handleLeaveRoom}
         >
-          Back to Menu
+          {isPlayingLocal ? 'Back to Menu' : 'Leave Game'}
         </button>
       </main>
     );
@@ -168,8 +263,13 @@ const App = function App() {
         <Lobby
           room={room}
           playerId={session.playerId}
+          isConnected={isConnected}
+          isActionPending={isActionPending}
           connectionStatus={connectionStatus}
           error={error}
+          onReady={handleReady}
+          onStartGame={handleStartGame}
+          onLeaveRoom={handleLeaveRoom}
         />
       </main>
     );

@@ -1,11 +1,4 @@
 const maxPlayers = 4;
-const getPlayerStatus = (player) => {
-  if (player.ready === undefined) {
-    return 'Pending';
-  }
-
-  return player.ready ? 'Ready' : 'Not Ready';
-};
 
 const PlayerList = function PlayerList({ players, playerId }) {
   const emptySlots = Math.max(0, maxPlayers - players.length);
@@ -29,13 +22,14 @@ const PlayerList = function PlayerList({ players, playerId }) {
 
             <span className="player-name">
               {player.nickname}
-
               {player.id === playerId && (
                 <span className="current-player"> (You)</span>
               )}
             </span>
 
-            <span className="player-status">{getPlayerStatus(player)}</span>
+            <span className={`player-status ${player.ready ? 'is-ready' : 'not-ready'}`}>
+              {player.ready ? 'Ready' : 'Not Ready'}
+            </span>
           </li>
         ))}
 
