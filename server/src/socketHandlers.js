@@ -3,7 +3,33 @@ import {
   getRoomInfo,
   leaveRoom,
   RoomError,
+  setPlayerReady,
+  startGame,
 } from './roomStore.js';
+
+const sendAcknowledgment = (acknowledge, response) => {
+  if (typeof acknowledge === 'function') {
+    acknowledge(response);
+  }
+};
+
+const handleRoomError = (error, acknowledge) => {
+  if (error instanceof RoomError) {
+    sendAcknowledgment(acknowledge, {
+      ok: false,
+      error: error.message,
+    });
+
+    return;
+  }
+
+  process.stderr.write(`${error.stack ?? error}\n`);
+
+  sendAcknowledgment(acknowledge, {
+    ok: false,
+    error: 'Internal server error',
+  });
+};
 
 const registerSocketHandlers = (io) => {
   const playerSockets = new Map();
@@ -71,6 +97,55 @@ const registerSocketHandlers = (io) => {
     process.stdout.write(
       `Player ${playerId} connected to room ${roomCode}\n`,
     );
+
+    socket.on('player:ready', (ready, acknowledge) => {
+      const callback = typeof ready === 'function'
+        ? ready
+        : acknowledge;
+
+      try {
+        const updatedRoom = setPlayerReady(
+          roomCode,
+          playerId,
+          ready,
+        );
+
+        broadcastRoom(updatedRoom);
+
+        sendAcknowledgment(callback, {
+          ok: true,
+        });
+      } catch (error) {
+        handleRoomError(error, callback);
+      }
+    });
+
+    socket.on('game:start', (acknowledge) => {
+      try {
+        const connectedPlayerIds = Array.from(
+          playerSockets.keys(),
+        );
+
+        const updatedRoom = startGame(
+          roomCode,
+          playerId,
+          connectedPlayerIds,
+        );
+
+        broadcastRoom(updatedRoom);
+
+        io.to(`room:${roomCode}`).emit(
+          'game:started',
+          updatedRoom,
+        );
+
+        sendAcknowledgment(acknowledge, {
+          ok: true,
+        });
+      } catch (error) {
+        handleRoomError(error, acknowledge);
+      }
+    });
 
     socket.on('room:leave', (acknowledge) => {
       const activeSockets = playerSockets.get(playerId);

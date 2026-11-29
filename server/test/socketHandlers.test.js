@@ -7,6 +7,7 @@ import {
   createRoom,
   getRoomInfo,
   joinRoom,
+  setPlayerReady,
   setRoomStatus,
 } from '../src/roomStore.js';
 
@@ -77,6 +78,55 @@ const getCredentials = ({
   playerId,
   sessionToken,
 });
+
+const createConnectedPlayers = async (t, url) => {
+  const alice = createRoom('Alice');
+  const bob = joinRoom(alice.room.code, 'Bob');
+
+  const first = createTestClient(
+    t,
+    url,
+    getCredentials(alice),
+  );
+
+  const second = createTestClient(
+    t,
+    url,
+    getCredentials(bob),
+  );
+
+  await Promise.all([
+    connectWithRoomUpdate(first),
+    connectWithRoomUpdate(second),
+  ]);
+
+  return {
+    alice,
+    bob,
+    first,
+    second,
+  };
+};
+
+const updateReadyAndWait = async (
+  socket,
+  ready,
+  recipients,
+) => {
+  const updatePromises = recipients.map(
+    (recipient) => once(recipient, 'room:update'),
+  );
+
+  const response = await socket
+    .timeout(3000)
+    .emitWithAck('player:ready', ready);
+
+  assert.deepEqual(response, { ok: true });
+
+  const updates = await Promise.all(updatePromises);
+
+  return updates.map(([room]) => room);
+};
 
 test('connects multiple valid players to the same room', {
   timeout: 10000,
@@ -607,5 +657,202 @@ test('rejects joining an active match through the REST API', {
   assert.equal(
     getRoomInfo(room.code).players.length,
     1,
+  );
+});
+
+test('broadcasts player readiness changes to all room members', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    alice,
+    first,
+    second,
+  } = await createConnectedPlayers(t, url);
+
+  const [firstRoom, secondRoom] = await updateReadyAndWait(
+    first,
+    true,
+    [first, second],
+  );
+
+  assert.deepEqual(firstRoom, secondRoom);
+  assert.equal(firstRoom.players[0].ready, true);
+  assert.equal(firstRoom.players[1].ready, false);
+  assert.equal(firstRoom.status, 'waiting');
+
+  firstRoom.players.forEach((player) => {
+    assert.equal('sessionToken' in player, false);
+  });
+
+  const [updatedRoom, otherRoom] = await updateReadyAndWait(
+    first,
+    false,
+    [first, second],
+  );
+
+  assert.deepEqual(updatedRoom, otherRoom);
+  assert.equal(updatedRoom.players[0].ready, false);
+
+  assert.deepEqual(
+    getRoomInfo(alice.room.code),
+    updatedRoom,
+  );
+});
+
+test('rejects invalid ready status and premature game start', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    alice,
+    first,
+  } = await createConnectedPlayers(t, url);
+
+  const invalidReady = await first
+    .timeout(3000)
+    .emitWithAck('player:ready', 'true');
+
+  assert.deepEqual(invalidReady, {
+    ok: false,
+    error: 'Ready status must be a boolean',
+  });
+
+  const missingReady = await first
+    .timeout(3000)
+    .emitWithAck('player:ready');
+
+  assert.deepEqual(missingReady, {
+    ok: false,
+    error: 'Ready status must be a boolean',
+  });
+
+  const invalidStart = await first
+    .timeout(3000)
+    .emitWithAck('game:start');
+
+  assert.deepEqual(invalidStart, {
+    ok: false,
+    error: 'All players must be ready',
+  });
+
+  const room = getRoomInfo(alice.room.code);
+
+  assert.equal(room.status, 'waiting');
+  assert.equal(room.players[0].ready, false);
+});
+
+test('starts a game and broadcasts consistent game information', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    alice,
+    first,
+    second,
+  } = await createConnectedPlayers(t, url);
+
+  await updateReadyAndWait(
+    first,
+    true,
+    [first, second],
+  );
+
+  await updateReadyAndWait(
+    second,
+    true,
+    [first, second],
+  );
+
+  assert.equal(
+    getRoomInfo(alice.room.code).status,
+    'waiting',
+  );
+
+  const firstStarted = once(first, 'game:started');
+  const secondStarted = once(second, 'game:started');
+
+  const response = await first
+    .timeout(3000)
+    .emitWithAck('game:start');
+
+  assert.deepEqual(response, { ok: true });
+
+  const [[firstRoom], [secondRoom]] = await Promise.all([
+    firstStarted,
+    secondStarted,
+  ]);
+
+  assert.deepEqual(firstRoom, secondRoom);
+  assert.equal(firstRoom.status, 'playing');
+  assert.equal(firstRoom.players.length, 2);
+  assert.equal(
+    firstRoom.players.every(({ ready }) => ready),
+    true,
+  );
+
+  assert.deepEqual(
+    getRoomInfo(alice.room.code),
+    firstRoom,
+  );
+
+  const duplicateStart = await second
+    .timeout(3000)
+    .emitWithAck('game:start');
+
+  assert.deepEqual(duplicateStart, {
+    ok: false,
+    error: 'Room is not waiting',
+  });
+
+  const readyDuringGame = await second
+    .timeout(3000)
+    .emitWithAck('player:ready', false);
+
+  assert.deepEqual(readyDuringGame, {
+    ok: false,
+    error: 'Room is not waiting',
+  });
+});
+
+test('rejects game start when a room member is not connected', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const alice = createRoom('Alice');
+  const bob = joinRoom(alice.room.code, 'Bob');
+
+  const socket = createTestClient(
+    t,
+    url,
+    getCredentials(alice),
+  );
+
+  await connectWithRoomUpdate(socket);
+
+  await updateReadyAndWait(socket, true, [socket]);
+
+  setPlayerReady(
+    alice.room.code,
+    bob.playerId,
+    true,
+  );
+
+  const response = await socket
+    .timeout(3000)
+    .emitWithAck('game:start');
+
+  assert.deepEqual(response, {
+    ok: false,
+    error: 'All players must be connected',
+  });
+
+  assert.equal(
+    getRoomInfo(alice.room.code).status,
+    'waiting',
   );
 });

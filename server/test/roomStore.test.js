@@ -7,7 +7,9 @@ import {
   joinRoom,
   leaveRoom,
   RoomError,
+  setPlayerReady,
   setRoomStatus,
+  startGame,
 } from '../src/roomStore.js';
 
 test('creates a room with one host player', () => {
@@ -19,6 +21,7 @@ test('creates a room with one host player', () => {
   assert.deepEqual(room.players[0], {
     id: playerId,
     nickname: 'Alice',
+    ready: false,
   });
 });
 
@@ -36,6 +39,7 @@ test('lets a second player join an existing room', () => {
   assert.equal(result.room.players.length, 2);
   assert.equal(result.room.players[1].nickname, 'Bob');
   assert.equal(result.room.players[1].id, result.playerId);
+  assert.equal(result.room.players[1].ready, false);
 });
 
 test('rejects invalid nicknames and room codes', () => {
@@ -194,4 +198,203 @@ test('rejects invalid room status values', () => {
   );
 
   assert.equal(getRoomInfo(room.code).status, 'waiting');
+});
+
+test('allows players to update and cancel readiness', () => {
+  const alice = createRoom('Alice');
+  const bob = joinRoom(alice.room.code, 'Bob');
+
+  const readyRoom = setPlayerReady(
+    alice.room.code,
+    alice.playerId,
+    true,
+  );
+
+  assert.equal(readyRoom.players[0].ready, true);
+  assert.equal(readyRoom.players[1].id, bob.playerId);
+  assert.equal(readyRoom.players[1].ready, false);
+
+  const updatedRoom = setPlayerReady(
+    alice.room.code,
+    alice.playerId,
+    false,
+  );
+
+  assert.equal(updatedRoom.players[0].ready, false);
+  assert.deepEqual(
+    getRoomInfo(alice.room.code),
+    updatedRoom,
+  );
+});
+
+test('rejects invalid ready status values', () => {
+  const { room, playerId } = createRoom('Alice');
+
+  assert.throws(
+    () => setPlayerReady(room.code, playerId, 'true'),
+    {
+      name: 'RoomError',
+      status: 400,
+    },
+  );
+
+  assert.equal(
+    getRoomInfo(room.code).players[0].ready,
+    false,
+  );
+});
+
+test('rejects ready and start requests from nonmembers', () => {
+  const alice = createRoom('Alice');
+  const bob = createRoom('Bob');
+
+  assert.throws(
+    () => setPlayerReady(
+      alice.room.code,
+      bob.playerId,
+      true,
+    ),
+    {
+      name: 'RoomError',
+      status: 404,
+    },
+  );
+
+  assert.throws(
+    () => startGame(
+      alice.room.code,
+      bob.playerId,
+      [alice.playerId],
+    ),
+    {
+      name: 'RoomError',
+      status: 404,
+    },
+  );
+});
+
+test('rejects starting a game with only one player', () => {
+  const { room, playerId } = createRoom('Alice');
+
+  setPlayerReady(room.code, playerId, true);
+
+  assert.throws(
+    () => startGame(room.code, playerId, [playerId]),
+    {
+      name: 'RoomError',
+      status: 409,
+      message: 'At least two players are required',
+    },
+  );
+
+  assert.equal(getRoomInfo(room.code).status, 'waiting');
+});
+
+test('rejects starting a game before all players are ready', () => {
+  const alice = createRoom('Alice');
+  const bob = joinRoom(alice.room.code, 'Bob');
+
+  setPlayerReady(alice.room.code, alice.playerId, true);
+
+  assert.throws(
+    () => startGame(
+      alice.room.code,
+      alice.playerId,
+      [alice.playerId, bob.playerId],
+    ),
+    {
+      name: 'RoomError',
+      status: 409,
+      message: 'All players must be ready',
+    },
+  );
+
+  assert.equal(
+    getRoomInfo(alice.room.code).status,
+    'waiting',
+  );
+});
+
+test('rejects starting a game when a player is not connected', () => {
+  const alice = createRoom('Alice');
+  const bob = joinRoom(alice.room.code, 'Bob');
+
+  setPlayerReady(alice.room.code, alice.playerId, true);
+  setPlayerReady(alice.room.code, bob.playerId, true);
+
+  assert.throws(
+    () => startGame(
+      alice.room.code,
+      alice.playerId,
+      [alice.playerId],
+    ),
+    {
+      name: 'RoomError',
+      status: 409,
+      message: 'All players must be connected',
+    },
+  );
+
+  assert.equal(
+    getRoomInfo(alice.room.code).status,
+    'waiting',
+  );
+});
+
+test('starts a valid game and prevents further ready or start requests', () => {
+  const alice = createRoom('Alice');
+  const bob = joinRoom(alice.room.code, 'Bob');
+
+  setPlayerReady(alice.room.code, alice.playerId, true);
+  setPlayerReady(alice.room.code, bob.playerId, true);
+
+  const connectedPlayerIds = [
+    alice.playerId,
+    bob.playerId,
+  ];
+
+  const startedRoom = startGame(
+    alice.room.code,
+    alice.playerId,
+    connectedPlayerIds,
+  );
+
+  assert.equal(startedRoom.status, 'playing');
+  assert.equal(startedRoom.players.length, 2);
+  assert.deepEqual(
+    getRoomInfo(alice.room.code),
+    startedRoom,
+  );
+
+  assert.throws(
+    () => startGame(
+      alice.room.code,
+      bob.playerId,
+      connectedPlayerIds,
+    ),
+    {
+      name: 'RoomError',
+      status: 409,
+    },
+  );
+
+  assert.throws(
+    () => setPlayerReady(
+      alice.room.code,
+      alice.playerId,
+      false,
+    ),
+    {
+      name: 'RoomError',
+      status: 409,
+    },
+  );
+
+  assert.throws(
+    () => joinRoom(alice.room.code, 'Charlie'),
+    {
+      name: 'RoomError',
+      status: 409,
+    },
+  );
 });
