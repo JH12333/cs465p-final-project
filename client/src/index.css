@@ -295,6 +295,15 @@ body {
   font-size: 12px;
 }
 
+.player-status.is-ready {
+  color: #86efac;
+  font-weight: bold;
+}
+
+.player-status.not-ready {
+  color: #f5bd58;
+}
+
 .empty-player {
   color: #9ca3af;
   opacity: 0.65;
@@ -338,6 +347,11 @@ body {
   z-index: 2;
   background: #1f2937;
   color: #ffffff;
+}
+
+.back-to-menu:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 @media (max-width: 480px) {

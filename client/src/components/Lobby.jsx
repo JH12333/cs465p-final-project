@@ -1,13 +1,62 @@
 import { useState } from 'react';
 import PlayerList from './PlayerList';
 
+const minPlayers = 2;
+
 const Lobby = function Lobby({
   room,
   playerId,
+  isConnected,
+  isActionPending,
   connectionStatus,
   error,
+  onReady,
+  onStartGame,
+  onLeaveRoom,
 }) {
   const [copyMessage, setCopyMessage] = useState('');
+
+  const currentPlayer = room.players.find(
+    ({ id }) => id === playerId,
+  );
+
+  const isReady = currentPlayer?.ready === true;
+  const isWaiting = room.status === 'waiting';
+
+  const hasEnoughPlayers = room.players.length >= minPlayers;
+
+  const allPlayersReady = room.players.every(
+    ({ ready }) => ready === true,
+  );
+
+  const canUseRoomActions = isConnected
+    && !isActionPending
+    && Boolean(currentPlayer);
+
+  const canStartGame = canUseRoomActions
+    && isWaiting
+    && hasEnoughPlayers
+    && allPlayersReady;
+
+  const getLobbyMessage = () => {
+    if (!isConnected) {
+      return 'Connecting to server...';
+    }
+
+    if (isActionPending) {
+      return 'Processing request...';
+    }
+
+    if (!hasEnoughPlayers) {
+      return 'At least two players are required';
+    }
+
+    if (!allPlayersReady) {
+      return 'Waiting for all players to be ready...';
+    }
+
+    return 'All players are ready';
+  };
 
   const handleCopy = async () => {
     try {
@@ -56,15 +105,17 @@ const Lobby = function Lobby({
           <button
             type="button"
             className="primary-button"
-            disabled
+            disabled={!canUseRoomActions || !isWaiting}
+            onClick={() => onReady(!isReady)}
           >
-            Ready
+            {isReady ? 'Unready' : 'Ready'}
           </button>
 
           <button
             type="button"
             className="primary-button"
-            disabled
+            disabled={!canStartGame}
+            onClick={onStartGame}
           >
             Start Game
           </button>
@@ -72,18 +123,19 @@ const Lobby = function Lobby({
           <button
             type="button"
             className="leave-button"
-            disabled
+            disabled={!canUseRoomActions}
+            onClick={onLeaveRoom}
           >
             Leave Room
           </button>
         </div>
 
         <p className="status-message" role="status">
-          {connectionStatus}
+          {getLobbyMessage()}
         </p>
 
         <p className="status-message">
-          Room controls will be available after server integration.
+          {connectionStatus}
         </p>
 
         {error && (
