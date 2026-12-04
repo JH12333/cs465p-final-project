@@ -856,3 +856,315 @@ test('rejects game start when a room member is not connected', {
     'waiting',
   );
 });
+
+const startConnectedMatch = async (t, url) => {
+  const players = await createConnectedPlayers(t, url);
+  const { first, second } = players;
+
+  await updateReadyAndWait(
+    first,
+    true,
+    [first, second],
+  );
+
+  await updateReadyAndWait(
+    second,
+    true,
+    [first, second],
+  );
+
+  const firstStarted = once(first, 'game:started');
+  const secondStarted = once(second, 'game:started');
+
+  const response = await first
+    .timeout(3000)
+    .emitWithAck('game:start');
+
+  assert.deepEqual(response, { ok: true });
+
+  const [[firstRoom], [secondRoom]] = await Promise.all([
+    firstStarted,
+    secondStarted,
+  ]);
+
+  assert.deepEqual(firstRoom, secondRoom);
+
+  return {
+    ...players,
+    room: firstRoom,
+  };
+};
+
+test('broadcasts initial game state and valid player movements', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    alice,
+    bob,
+    first,
+    second,
+    room,
+  } = await startConnectedMatch(t, url);
+
+  assert.equal(room.game.tiles.length, 13);
+  assert.equal(room.game.players.length, 2);
+
+  assert.deepEqual(room.game.players[0].position, {
+    x: -10,
+    z: -10,
+  });
+
+  assert.deepEqual(room.game.players[1].position, {
+    x: 10,
+    z: -10,
+  });
+
+  const firstMoved = once(first, 'player:moved');
+  const secondMoved = once(second, 'player:moved');
+
+  const movement = {
+    position: { x: -9.5, z: -10 },
+    rotationY: 0,
+  };
+
+  const response = await first
+    .timeout(3000)
+    .emitWithAck('player:move', movement);
+
+  assert.equal(response.ok, true);
+
+  const [[firstUpdate], [secondUpdate]] = await Promise.all([
+    firstMoved,
+    secondMoved,
+  ]);
+
+  assert.deepEqual(firstUpdate, secondUpdate);
+  assert.equal(firstUpdate.roomCode, room.code);
+  assert.equal(firstUpdate.player.id, alice.playerId);
+  assert.deepEqual(firstUpdate.player.position, movement.position);
+  assert.equal(firstUpdate.player.rotationY, movement.rotationY);
+
+  const storedRoom = getRoomInfo(room.code);
+
+  assert.deepEqual(
+    storedRoom.game.players[0],
+    response.player,
+  );
+
+  assert.equal(
+    storedRoom.game.players[1].id,
+    bob.playerId,
+  );
+
+  assert.deepEqual(storedRoom.game.players[1].position, {
+    x: 10,
+    z: -10,
+  });
+});
+
+test('rejects invalid movement without broadcasting updates', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    first,
+    second,
+    room,
+  } = await startConnectedMatch(t, url);
+
+  let updateCount = 0;
+
+  first.on('player:moved', () => {
+    updateCount += 1;
+  });
+
+  const invalidMovements = [
+    {
+      position: { x: '-10', z: -10 },
+      rotationY: 0,
+    },
+    {
+      position: { x: 100, z: 100 },
+      rotationY: 0,
+    },
+    {
+      position: { x: -9.1, z: -9.1 },
+      rotationY: 0,
+    },
+  ];
+
+  await invalidMovements.reduce(
+    async (previous, movement) => {
+      await previous;
+
+      const response = await first
+        .timeout(3000)
+        .emitWithAck('player:move', movement);
+
+      assert.equal(response.ok, false);
+
+      assert.deepEqual(
+        response.player,
+        room.game.players[0],
+      );
+    },
+    Promise.resolve(),
+  );
+
+  const missingMovement = await first
+    .timeout(3000)
+    .emitWithAck('player:move');
+
+  assert.equal(missingMovement.ok, false);
+  assert.equal(updateCount, 0);
+
+  // Verify the other player can still submit valid updates.
+  const validUpdate = once(first, 'player:moved');
+
+  const response = await second
+    .timeout(3000)
+    .emitWithAck('player:move', {
+      position: { x: 10, z: -10 },
+      rotationY: 0,
+    });
+
+  assert.equal(response.ok, true);
+
+  await validUpdate;
+
+  assert.equal(updateCount, 1);
+
+  assert.deepEqual(
+    getRoomInfo(room.code).game.players[0],
+    room.game.players[0],
+  );
+});
+
+test('rejects player movement before the game starts', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const { first } = await createConnectedPlayers(t, url);
+
+  const response = await first
+    .timeout(3000)
+    .emitWithAck('player:move', {
+      position: { x: -10, z: -10 },
+      rotationY: 0,
+    });
+
+  assert.deepEqual(response, {
+    ok: false,
+    error: 'Game is not active',
+  });
+});
+
+test('isolates player movement updates between matches', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const firstMatch = await startConnectedMatch(t, url);
+  const secondMatch = await startConnectedMatch(t, url);
+
+  const receivedUpdates = [];
+
+  secondMatch.first.on('player:moved', (update) => {
+    receivedUpdates.push(update);
+  });
+
+  const response = await firstMatch.first
+    .timeout(3000)
+    .emitWithAck('player:move', {
+      position: { x: -9.5, z: -10 },
+      rotationY: 0,
+    });
+
+  assert.equal(response.ok, true);
+
+  assert.deepEqual(
+    getRoomInfo(secondMatch.room.code).game,
+    secondMatch.room.game,
+  );
+
+  const ownResponse = await secondMatch.first
+    .timeout(3000)
+    .emitWithAck('player:move', {
+      position: { x: -10, z: -10 },
+      rotationY: 0,
+    });
+
+  assert.equal(ownResponse.ok, true);
+  assert.equal(receivedUpdates.length, 1);
+
+  assert.equal(
+    receivedUpdates[0].roomCode,
+    secondMatch.room.code,
+  );
+});
+
+test('removes disconnected players from active game state', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    alice,
+    first,
+    second,
+    room,
+  } = await startConnectedMatch(t, url);
+
+  const updatePromise = once(first, 'room:update');
+
+  second.disconnect();
+
+  const [updatedRoom] = await updatePromise;
+
+  assert.equal(updatedRoom.players.length, 1);
+  assert.equal(updatedRoom.game.players.length, 1);
+
+  assert.equal(
+    updatedRoom.game.players[0].id,
+    alice.playerId,
+  );
+
+  assert.deepEqual(
+    getRoomInfo(room.code),
+    updatedRoom,
+  );
+});
+
+test('removes players who leave an active game', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    alice,
+    first,
+    second,
+  } = await startConnectedMatch(t, url);
+
+  const updatePromise = once(first, 'room:update');
+
+  const response = await second
+    .timeout(3000)
+    .emitWithAck('room:leave');
+
+  assert.deepEqual(response, { ok: true });
+
+  const [updatedRoom] = await updatePromise;
+
+  assert.equal(updatedRoom.players.length, 1);
+  assert.equal(updatedRoom.game.players.length, 1);
+
+  assert.equal(
+    updatedRoom.game.players[0].id,
+    alice.playerId,
+  );
+});
