@@ -11,11 +11,21 @@ import createBombManager from './createBombManager';
 import createGameMap from './createGameMap';
 import createPlayerCollision from './createPlayerCollision';
 import createPlayerControls from './createPlayerControls';
-import { gridToWorld, spawnPoints } from './mapData';
+import createRemotePlayers from './createRemotePlayers';
+import { gridSize, gridToWorld, spawnPoints } from './mapData';
 
-const GameScene = function GameScene() {
+const emptyPlayerStates = [];
+
+const GameScene = function GameScene({
+  spawnPoint = spawnPoints[0],
+  remotePlayerStates = emptyPlayerStates,
+  localPlayerId = null,
+}) {
   const containerRef = useRef(null);
+  const remotePlayersRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
+
+  const { row: spawnRow, column: spawnColumn } = spawnPoint;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -32,12 +42,12 @@ const GameScene = function GameScene() {
       1000,
     );
 
-    // Position the player at the first spawn point.
-    const { row, column } = spawnPoints[0];
-    const { x, z } = gridToWorld(row, column);
+    // Position the player at the assigned spawn point.
+    const { x, z } = gridToWorld(spawnRow, spawnColumn);
+    const facingDirection = spawnColumn < gridSize / 2 ? 1 : -1;
 
     camera.position.set(x, 1.7, z);
-    camera.lookAt(x + 1, 1.7, z);
+    camera.lookAt(x + facingDirection, 1.7, z);
 
     // Create the WebGL renderer
     const renderer = new WebGLRenderer({
@@ -58,6 +68,10 @@ const GameScene = function GameScene() {
 
     // Create the bomb management system.
     const bombManager = createBombManager(scene, gameMap);
+
+    // Create the remote player rendering system.
+    const remotePlayers = createRemotePlayers(scene);
+    remotePlayersRef.current = remotePlayers;
 
     // Keep pointer lock and keyboard state separate from scene rendering.
     const playerControls = createPlayerControls(
@@ -103,14 +117,13 @@ const GameScene = function GameScene() {
     const maxFrameGap = 0.25;
 
     const animate = (time) => {
-      const deltaTime = previousTime === null
-        ? 0
-        : (time - previousTime) / 1000;
+      const deltaTime = previousTime === null ? 0 : (time - previousTime) / 1000;
       previousTime = time;
 
       // Skip unusually large gaps to prevent sudden movement.
       if (deltaTime <= maxFrameGap) {
         playerControls.update(deltaTime);
+        remotePlayers.update(deltaTime);
       }
 
       bombManager.update(time);
@@ -130,6 +143,9 @@ const GameScene = function GameScene() {
 
       window.removeEventListener('resize', handleResize);
 
+      remotePlayersRef.current = null;
+      remotePlayers.dispose();
+
       bombManager.dispose();
       gameMap.dispose();
 
@@ -137,7 +153,20 @@ const GameScene = function GameScene() {
 
       container.removeChild(renderer.domElement);
     };
-  }, []);
+  }, [spawnRow, spawnColumn]);
+
+  // Update remote player models without recreating the game scene.
+  useEffect(() => {
+    remotePlayersRef.current?.setPlayers(
+      remotePlayerStates,
+      localPlayerId,
+    );
+  }, [
+    remotePlayerStates,
+    localPlayerId,
+    spawnRow,
+    spawnColumn,
+  ]);
 
   return (
     <div
