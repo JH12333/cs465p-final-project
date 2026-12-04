@@ -5,6 +5,7 @@ import {
   RoomError,
   setPlayerReady,
   startGame,
+  updatePlayerMovement,
 } from './roomStore.js';
 
 const sendAcknowledgment = (acknowledge, response) => {
@@ -144,6 +145,34 @@ const registerSocketHandlers = (io) => {
         });
       } catch (error) {
         handleRoomError(error, acknowledge);
+      }
+    });
+
+    socket.on('player:move', (movement, acknowledge) => {
+      const callback = typeof movement === 'function'
+        ? movement
+        : acknowledge;
+
+      try {
+        const result = updatePlayerMovement(
+          roomCode,
+          playerId,
+          movement,
+        );
+
+        if (!result.ok) {
+          sendAcknowledgment(callback, result);
+          return;
+        }
+
+        io.to(`room:${roomCode}`).emit('player:moved', {
+          roomCode,
+          player: result.player,
+        });
+
+        sendAcknowledgment(callback, result);
+      } catch (error) {
+        handleRoomError(error, callback);
       }
     });
 

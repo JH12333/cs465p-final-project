@@ -1,4 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  createGameState,
+  removeGamePlayer,
+  serializeGameState,
+  updateGamePlayer,
+} from './gameStore.js';
 
 const rooms = new Map();
 const minPlayersPerRoom = 2;
@@ -41,7 +47,12 @@ const generateRoomCode = () => {
   return code;
 };
 
-const serializeRoom = ({ code, status, players }) => ({
+const serializeRoom = ({
+  code,
+  status,
+  players,
+  game,
+}) => ({
   code,
   status,
   players: players.map(({ id, nickname, ready }) => ({
@@ -49,6 +60,7 @@ const serializeRoom = ({ code, status, players }) => ({
     nickname,
     ready,
   })),
+  ...(game ? { game: serializeGameState(game) } : {}),
 });
 
 const findRoom = (code) => {
@@ -80,6 +92,7 @@ export const createRoom = (nickname) => {
     code: generateRoomCode(),
     status: 'waiting',
     players: [player],
+    game: null,
   };
 
   rooms.set(room.code, room);
@@ -127,6 +140,10 @@ export const leaveRoom = (code, playerId) => {
     throw new RoomError('Player not found', 404);
   }
 
+  if (room.game) {
+    removeGamePlayer(room.game, playerId);
+  }
+
   room.players.splice(playerIndex, 1);
 
   if (room.players.length === 0) {
@@ -143,6 +160,10 @@ export const setRoomStatus = (code, status) => {
 
   if (!['waiting', 'playing'].includes(status)) {
     throw new RoomError('Invalid room status');
+  }
+
+  if (status === 'waiting') {
+    room.game = null;
   }
 
   room.status = status;
@@ -205,9 +226,32 @@ export const startGame = (
     throw new RoomError('All players must be connected', 409);
   }
 
+  room.game = createGameState(room.players);
   room.status = 'playing';
 
   return serializeRoom(room);
+};
+
+export const updatePlayerMovement = (
+  code,
+  playerId,
+  movement,
+) => {
+  const room = findRoom(code);
+
+  if (!room.players.some(({ id }) => id === playerId)) {
+    throw new RoomError('Player not found', 404);
+  }
+
+  if (room.status !== 'playing' || !room.game) {
+    throw new RoomError('Game is not active', 409);
+  }
+
+  return updateGamePlayer(
+    room.game,
+    playerId,
+    movement,
+  );
 };
 
 export const authenticatePlayer = (

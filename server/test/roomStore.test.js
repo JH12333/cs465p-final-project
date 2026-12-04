@@ -10,7 +10,9 @@ import {
   setPlayerReady,
   setRoomStatus,
   startGame,
+  updatePlayerMovement,
 } from '../src/roomStore.js';
+import { createMapData } from '../src/gameMap.js';
 
 test('creates a room with one host player', () => {
   const { playerId, room } = createRoom('  Alice  ');
@@ -397,4 +399,154 @@ test('starts a valid game and prevents further ready or start requests', () => {
       status: 409,
     },
   );
+});
+
+const createStartedMatch = () => {
+  const alice = createRoom('Alice');
+  const bob = joinRoom(alice.room.code, 'Bob');
+
+  setPlayerReady(alice.room.code, alice.playerId, true);
+  setPlayerReady(alice.room.code, bob.playerId, true);
+
+  const room = startGame(
+    alice.room.code,
+    alice.playerId,
+    [alice.playerId, bob.playerId],
+  );
+
+  return { alice, bob, room };
+};
+
+test('initializes shared game state when a match starts', () => {
+  const { alice, bob, room } = createStartedMatch();
+
+  assert.equal(room.status, 'playing');
+  assert.deepEqual(room.game.tiles, createMapData());
+  assert.equal(room.game.players.length, 2);
+
+  assert.deepEqual(room.game.players[0], {
+    id: alice.playerId,
+    nickname: 'Alice',
+    position: { x: -10, z: -10 },
+    rotationY: -Math.PI / 2,
+  });
+
+  assert.deepEqual(room.game.players[1], {
+    id: bob.playerId,
+    nickname: 'Bob',
+    position: { x: 10, z: -10 },
+    rotationY: Math.PI / 2,
+  });
+
+  assert.deepEqual(getRoomInfo(room.code), room);
+
+  room.game.players[0].position.x = 999;
+
+  assert.equal(
+    getRoomInfo(room.code).game.players[0].position.x,
+    -10,
+  );
+});
+
+test('updates player movement in the correct active match', () => {
+  const { alice, room } = createStartedMatch();
+  const other = createStartedMatch();
+
+  const movement = {
+    position: { x: -9.5, z: -10 },
+    rotationY: 0,
+  };
+
+  const result = updatePlayerMovement(
+    room.code,
+    alice.playerId,
+    movement,
+  );
+
+  assert.equal(result.ok, true);
+
+  assert.deepEqual(
+    getRoomInfo(room.code).game.players[0],
+    result.player,
+  );
+
+  assert.deepEqual(
+    getRoomInfo(other.room.code).game,
+    other.room.game,
+  );
+
+  assert.throws(
+    () => updatePlayerMovement(
+      other.room.code,
+      alice.playerId,
+      movement,
+    ),
+    {
+      name: 'RoomError',
+      status: 404,
+    },
+  );
+});
+
+test('rejects movement before a match starts', () => {
+  const { room, playerId } = createRoom('Alice');
+
+  assert.throws(
+    () => updatePlayerMovement(
+      room.code,
+      playerId,
+      {
+        position: { x: -10, z: -10 },
+        rotationY: 0,
+      },
+    ),
+    {
+      name: 'RoomError',
+      status: 409,
+      message: 'Game is not active',
+    },
+  );
+});
+
+test('removes departing players from room and game state', () => {
+  const { alice, bob, room } = createStartedMatch();
+
+  const updatedRoom = leaveRoom(
+    room.code,
+    bob.playerId,
+  );
+
+  assert.equal(updatedRoom.players.length, 1);
+  assert.equal(updatedRoom.game.players.length, 1);
+
+  assert.equal(
+    updatedRoom.game.players[0].id,
+    alice.playerId,
+  );
+
+  assert.equal(
+    leaveRoom(room.code, alice.playerId),
+    null,
+  );
+
+  assert.throws(
+    () => getRoomInfo(room.code),
+    {
+      name: 'RoomError',
+      status: 404,
+    },
+  );
+});
+
+test('clears game state when a room returns to waiting', () => {
+  const { room } = createStartedMatch();
+
+  const updatedRoom = setRoomStatus(
+    room.code,
+    'waiting',
+  );
+
+  assert.equal(updatedRoom.status, 'waiting');
+  assert.equal('game' in updatedRoom, false);
+  assert.equal('game' in getRoomInfo(room.code), false);
 });
