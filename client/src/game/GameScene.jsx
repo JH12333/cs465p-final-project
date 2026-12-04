@@ -11,19 +11,24 @@ import createBombManager from './createBombManager';
 import createGameMap from './createGameMap';
 import createPlayerCollision from './createPlayerCollision';
 import createPlayerControls from './createPlayerControls';
+import createPlayerSync from './createPlayerSync';
 import createRemotePlayers from './createRemotePlayers';
 import { gridSize, gridToWorld, spawnPoints } from './mapData';
 
 const emptyPlayerStates = [];
+const playerColors = [0x397bd1, 0xdf6659, 0x65ad79, 0xdcb34b];
 
 const GameScene = function GameScene({
   spawnPoint = spawnPoints[0],
   remotePlayerStates = emptyPlayerStates,
   localPlayerId = null,
+  game = null,
+  socket = null,
 }) {
   const containerRef = useRef(null);
   const remotePlayersRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [initialGame] = useState(() => game);
 
   const { row: spawnRow, column: spawnColumn } = spawnPoint;
 
@@ -42,12 +47,19 @@ const GameScene = function GameScene({
       1000,
     );
 
-    // Position the player at the assigned spawn point.
-    const { x, z } = gridToWorld(spawnRow, spawnColumn);
-    const facingDirection = spawnColumn < gridSize / 2 ? 1 : -1;
+    // Use the server-assigned position and yaw in multiplayer mode.
+    const localPlayer = initialGame?.players.find(({ id }) => id === localPlayerId);
 
-    camera.position.set(x, 1.7, z);
-    camera.lookAt(x + facingDirection, 1.7, z);
+    if (localPlayer) {
+      const { position, rotationY } = localPlayer;
+      camera.position.set(position.x, 1.7, position.z);
+      camera.rotation.set(0, rotationY, 0, 'YXZ');
+    } else {
+      const { x, z } = gridToWorld(spawnRow, spawnColumn);
+      const facingDirection = spawnColumn < gridSize / 2 ? 1 : -1;
+      camera.position.set(x, 1.7, z);
+      camera.lookAt(x + facingDirection, 1.7, z);
+    }
 
     // Create the WebGL renderer
     const renderer = new WebGLRenderer({
@@ -61,17 +73,21 @@ const GameScene = function GameScene({
     container.appendChild(renderer.domElement);
 
     // Create the grid-based game map.
-    const gameMap = createGameMap(scene);
+    const gameMap = createGameMap(scene, initialGame?.tiles);
 
     // Create collision detection using the current map data.
     const playerCollision = createPlayerCollision(gameMap.tiles);
 
-    // Create the bomb management system.
-    const bombManager = createBombManager(scene, gameMap);
+    // Keep local-only bomb destruction disabled in multiplayer until #13.
+    const bombManager = initialGame ? null : createBombManager(scene, gameMap);
 
     // Create the remote player rendering system.
     const remotePlayers = createRemotePlayers(scene);
     remotePlayersRef.current = remotePlayers;
+
+    const playerSync = localPlayer && socket
+      ? createPlayerSync(socket, camera)
+      : null;
 
     // Keep pointer lock and keyboard state separate from scene rendering.
     const playerControls = createPlayerControls(
@@ -79,7 +95,7 @@ const GameScene = function GameScene({
       renderer.domElement,
       setIsPlaying,
       playerCollision,
-      () => bombManager.placeBomb(camera.position),
+      () => bombManager?.placeBomb(camera.position),
     );
 
     // Add ambient lighting
@@ -126,7 +142,8 @@ const GameScene = function GameScene({
         remotePlayers.update(deltaTime);
       }
 
-      bombManager.update(time);
+      playerSync?.update(time);
+      bombManager?.update(time);
 
       renderer.render(scene, camera);
       animationId = requestAnimationFrame(animate);
@@ -140,30 +157,37 @@ const GameScene = function GameScene({
 
       // Remove pointer lock and keyboard listeners before releasing the renderer.
       playerControls.dispose();
+      playerSync?.dispose();
 
       window.removeEventListener('resize', handleResize);
 
       remotePlayersRef.current = null;
       remotePlayers.dispose();
 
-      bombManager.dispose();
+      bombManager?.dispose();
       gameMap.dispose();
 
       renderer.dispose();
 
       container.removeChild(renderer.domElement);
     };
-  }, [spawnRow, spawnColumn]);
+  }, [initialGame, localPlayerId, socket, spawnRow, spawnColumn]);
 
   // Update remote player models without recreating the game scene.
   useEffect(() => {
-    remotePlayersRef.current?.setPlayers(
-      remotePlayerStates,
-      localPlayerId,
-    );
+    // Adapt the server's rotationY field to the existing rendering interface.
+    const playerStates = game ? game.players.map((player, index) => ({
+      ...player,
+      rotation: player.rotationY,
+      color: playerColors[index % playerColors.length],
+    })) : remotePlayerStates;
+
+    remotePlayersRef.current?.setPlayers(playerStates, localPlayerId);
   }, [
+    game,
     remotePlayerStates,
     localPlayerId,
+    socket,
     spawnRow,
     spawnColumn,
   ]);
@@ -177,7 +201,11 @@ const GameScene = function GameScene({
         <div className="controls-hint">
           <p>Click to play</p>
           <p>WASD: Move | Mouse: Look around | Esc: Unlock</p>
-          <p>Space: Place bomb</p>
+          {initialGame ? (
+            <p>Bombs are disabled in multiplayer mode</p>
+          ) : (
+            <p>Space: Place bomb</p>
+          )}
         </div>
       )}
     </div>

@@ -15,7 +15,7 @@ const actionTimeout = 5000;
 
 const App = function App() {
   const socketRef = useRef(null);
-
+  const [gameSocket, setGameSocket] = useState(null);
   const [session, setSession] = useState(null);
   const [room, setRoom] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -29,6 +29,7 @@ const App = function App() {
   const endSession = useCallback((message = '') => {
     socketRef.current = null;
 
+    setGameSocket(null);
     setSession(null);
     setRoom(null);
     setIsConnected(false);
@@ -47,6 +48,11 @@ const App = function App() {
     socketRef.current = socket;
 
     const handleConnect = () => {
+      if (socketRef.current !== socket) {
+        return;
+      }
+
+      setGameSocket(socket);
       setIsConnected(true);
       setConnectionStatus('Connected to server');
     };
@@ -88,11 +94,39 @@ const App = function App() {
       handleRoomUpdate(updatedRoom);
     };
 
+    // Merge a single validated movement into the current game snapshot.
+    const handlePlayerMoved = ({ roomCode, player }) => {
+      if (socketRef.current !== socket || roomCode !== session.roomCode) {
+        return;
+      }
+
+      setRoom((currentRoom) => {
+        if (
+          currentRoom?.code !== roomCode
+          || currentRoom.status !== 'playing'
+          || !currentRoom.game?.players.some(({ id }) => id === player.id)
+        ) {
+          return currentRoom;
+        }
+
+        return {
+          ...currentRoom,
+          game: {
+            ...currentRoom.game,
+            players: currentRoom.game.players.map((currentPlayer) => (
+              currentPlayer.id === player.id ? player : currentPlayer
+            )),
+          },
+        };
+      });
+    };
+
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('connect_error', handleConnectError);
     socket.on('room:update', handleRoomUpdate);
     socket.on('game:started', handleGameStarted);
+    socket.on('player:moved', handlePlayerMoved);
 
     socket.connect();
 
@@ -102,6 +136,7 @@ const App = function App() {
       socket.off('connect_error', handleConnectError);
       socket.off('room:update', handleRoomUpdate);
       socket.off('game:started', handleGameStarted);
+      socket.off('player:moved', handlePlayerMoved);
 
       if (socketRef.current === socket) {
         socketRef.current = null;
@@ -220,12 +255,27 @@ const App = function App() {
     sendRoomAction('room:leave');
   };
 
-  const isPlayingMultiplayer = session && room?.status === 'playing';
+  const isPlayingMultiplayer = Boolean(
+    session
+    && isConnected
+    && gameSocket
+    && room?.status === 'playing'
+    && room.game?.players.some(({ id }) => id === session.playerId),
+  );
 
   if (isPlayingLocal || isPlayingMultiplayer) {
     return (
       <main>
-        <GameScene />
+        {isPlayingLocal ? (
+          <GameScene key="local" />
+        ) : (
+          <GameScene
+            key={room.code}
+            game={room.game}
+            socket={gameSocket}
+            localPlayerId={session.playerId}
+          />
+        )}
 
         <div className="game-title">
           <h1>3D Bomberman</h1>
