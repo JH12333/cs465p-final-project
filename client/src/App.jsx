@@ -7,11 +7,13 @@ import {
 import MainMenu from './components/MainMenu';
 import Lobby from './components/Lobby';
 import GameScene from './game/GameScene';
+import { tileTypes } from './game/mapData';
 import { createRoom, joinRoom } from './services/roomApi';
 import createSocket from './services/socket';
 
 const roomCodePattern = /^[0-9a-f]{6}$/i;
 const actionTimeout = 5000;
+const explosionDuration = 500;
 
 const App = function App() {
   const socketRef = useRef(null);
@@ -87,7 +89,28 @@ const App = function App() {
         return;
       }
 
-      setRoom(updatedRoom);
+      const now = performance.now();
+
+      setRoom((currentRoom) => {
+        if (
+          updatedRoom.status !== 'playing'
+          || !updatedRoom.game
+          || currentRoom?.code !== updatedRoom.code
+          || currentRoom.status !== 'playing'
+        ) {
+          return updatedRoom;
+        }
+
+        return {
+          ...updatedRoom,
+          game: {
+            ...updatedRoom.game,
+            explosions: (currentRoom.game?.explosions ?? []).filter(
+              ({ receivedAt }) => now - receivedAt < explosionDuration,
+            ),
+          },
+        };
+      });
     };
 
     const handleGameStarted = (updatedRoom) => {
@@ -121,12 +144,98 @@ const App = function App() {
       });
     };
 
+    // Merge an authoritative bomb into the current game snapshot.
+    const handleBombPlaced = ({ roomCode, bomb }) => {
+      if (socketRef.current !== socket || roomCode !== session.roomCode) {
+        return;
+      }
+
+      setRoom((currentRoom) => {
+        if (
+          currentRoom?.code !== roomCode
+          || currentRoom.status !== 'playing'
+          || !currentRoom.game
+        ) {
+          return currentRoom;
+        }
+
+        const { bombs } = currentRoom.game;
+
+        if (bombs.some(({ id }) => id === bomb.id)) {
+          return currentRoom;
+        }
+
+        return {
+          ...currentRoom,
+          game: {
+            ...currentRoom.game,
+            bombs: [...bombs, bomb],
+          },
+        };
+      });
+    };
+
+    // Apply the server's explosion and keep its temporary visual data.
+    const handleBombExploded = ({
+      roomCode,
+      bombId,
+      affectedTiles,
+      destroyedCrates,
+    }) => {
+      if (socketRef.current !== socket || roomCode !== session.roomCode) {
+        return;
+      }
+
+      const receivedAt = performance.now();
+
+      setRoom((currentRoom) => {
+        if (
+          currentRoom?.code !== roomCode
+          || currentRoom.status !== 'playing'
+          || !currentRoom.game
+        ) {
+          return currentRoom;
+        }
+
+        const { game } = currentRoom;
+
+        if (!game.bombs.some(({ id }) => id === bombId)) {
+          return currentRoom;
+        }
+
+        const tiles = game.tiles.map((row) => [...row]);
+
+        destroyedCrates.forEach(({ row, column }) => {
+          tiles[row][column] = tileTypes.EMPTY;
+        });
+
+        const explosions = (game.explosions ?? []).filter(
+          (explosion) => receivedAt - explosion.receivedAt < explosionDuration,
+        );
+
+        return {
+          ...currentRoom,
+          game: {
+            ...game,
+            tiles,
+            bombs: game.bombs.filter(({ id }) => id !== bombId),
+            explosions: [
+              ...explosions,
+              { bombId, affectedTiles, receivedAt },
+            ],
+          },
+        };
+      });
+    };
+
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('connect_error', handleConnectError);
     socket.on('room:update', handleRoomUpdate);
     socket.on('game:started', handleGameStarted);
     socket.on('player:moved', handlePlayerMoved);
+    socket.on('bomb:placed', handleBombPlaced);
+    socket.on('bomb:exploded', handleBombExploded);
 
     socket.connect();
 
@@ -137,6 +246,8 @@ const App = function App() {
       socket.off('room:update', handleRoomUpdate);
       socket.off('game:started', handleGameStarted);
       socket.off('player:moved', handlePlayerMoved);
+      socket.off('bomb:placed', handleBombPlaced);
+      socket.off('bomb:exploded', handleBombExploded);
 
       if (socketRef.current === socket) {
         socketRef.current = null;

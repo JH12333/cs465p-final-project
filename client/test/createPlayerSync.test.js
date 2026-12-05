@@ -124,3 +124,173 @@ test('ignores pending acknowledgments after disposal', () => {
   sync.update(100);
   assert.equal(requests.length, 1);
 });
+
+test('runs an action without sending unchanged movement', () => {
+  const { requests, sync } = createFixture();
+  let calls = 0;
+
+  assert.equal(
+    sync.syncBeforeAction(() => {
+      calls += 1;
+    }),
+    true,
+  );
+  sync.update(0);
+  sync.update(50);
+
+  assert.equal(requests.length, 0);
+  assert.equal(calls, 1);
+});
+
+test('waits for movement acknowledgment before running an action', () => {
+  const { camera, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+  sync.update(0);
+
+  assert.equal(requests.length, 1);
+  assert.equal(calls, 0);
+
+  requests[0].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 1);
+});
+
+test('preserves the requested position while waiting for earlier movement', () => {
+  const { camera, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+  sync.update(0);
+
+  camera.position.x = -9.8;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+
+  camera.position.x = -9.7;
+  sync.update(50);
+
+  assert.equal(requests.length, 1);
+
+  requests[0].acknowledge(null, { ok: true });
+
+  sync.update(49);
+  assert.equal(requests.length, 1);
+
+  sync.update(50);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].movement.position.x, -9.8);
+  assert.equal(calls, 0);
+
+  requests[1].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 1);
+
+  sync.update(100);
+
+  assert.equal(requests[2].movement.position.x, -9.7);
+});
+
+test('rejects duplicate queued actions', () => {
+  const { camera, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+
+  assert.equal(
+    sync.syncBeforeAction(() => {
+      calls += 1;
+    }),
+    true,
+  );
+
+  sync.update(0);
+
+  assert.equal(
+    sync.syncBeforeAction(() => {
+      calls += 1;
+    }),
+    false,
+  );
+
+  requests[0].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 1);
+});
+
+test('cancels queued actions when movement is rejected or times out', () => {
+  const { camera, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+  sync.update(0);
+
+  requests[0].acknowledge(null, { ok: false });
+
+  sync.update(50);
+  requests[1].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 0);
+
+  camera.position.x = -9.8;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+  sync.update(100);
+
+  requests[2].acknowledge(new Error('timeout'));
+
+  sync.update(150);
+  requests[3].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 0);
+});
+
+test('cancels queued actions when disconnected or disposed', () => {
+  const { camera, socket, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+  sync.update(0);
+
+  socket.connected = false;
+  sync.update(50);
+
+  requests[0].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 0);
+  assert.equal(
+    sync.syncBeforeAction(() => {
+      calls += 1;
+    }),
+    false,
+  );
+
+  socket.connected = true;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+  sync.update(100);
+  sync.dispose();
+
+  requests[1].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 0);
+  assert.equal(
+    sync.syncBeforeAction(() => {
+      calls += 1;
+    }),
+    false,
+  );
+});

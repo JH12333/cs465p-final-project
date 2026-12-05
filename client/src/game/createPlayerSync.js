@@ -5,6 +5,7 @@ const createPlayerSync = (socket, camera) => {
   let lastSendTime = -Infinity;
   let isPending = false;
   let isDisposed = false;
+  let pendingAction = null;
 
   // The multiplayer camera uses YXZ rotation order, like PointerLockControls.
   const getMovement = () => {
@@ -36,50 +37,94 @@ const createPlayerSync = (socket, camera) => {
     };
   };
 
+  const completeAction = (action) => {
+    if (!action || pendingAction !== action) {
+      return;
+    }
+
+    pendingAction = null;
+
+    if (socket.connected) {
+      action.run();
+    }
+  };
+
+  const sendMovement = (time, movement, action) => {
+    lastSendTime = time;
+    lastSentMovement = movement;
+    isPending = true;
+
+    socket.timeout(acknowledgmentTimeout).emit('player:move', movement, (error, response) => {
+      if (isDisposed) {
+        return;
+      }
+
+      isPending = false;
+
+      if (error || !response?.ok) {
+        pendingAction = null;
+
+        if (!error && response?.player) {
+          correctPosition(response.player);
+        } else {
+          lastSentMovement = null;
+        }
+
+        return;
+      }
+
+      completeAction(action);
+    });
+  };
+
   return {
     update(time) {
-      if (isDisposed || !socket.connected || isPending || time - lastSendTime < updateInterval) {
+      if (isDisposed) {
         return;
       }
 
-      const movement = getMovement();
+      if (!socket.connected) {
+        pendingAction = null;
+        lastSentMovement = null;
+        return;
+      }
+
+      if (isPending) {
+        return;
+      }
+
+      const action = pendingAction;
+      const movement = action ? action.movement : getMovement();
 
       if (!hasMovementChanged(movement)) {
+        completeAction(action);
         return;
       }
 
-      lastSendTime = time;
-      lastSentMovement = movement;
-      isPending = true;
+      if (time - lastSendTime < updateInterval) {
+        return;
+      }
 
-      socket.timeout(acknowledgmentTimeout).emit(
-        'player:move',
-        movement,
-        (error, response) => {
-          if (isDisposed) {
-            return;
-          }
+      sendMovement(time, movement, action);
+    },
 
-          isPending = false;
+    // Capture the position at the time the player requests an action.
+    syncBeforeAction(action) {
+      if (isDisposed || !socket.connected || pendingAction) {
+        return false;
+      }
 
-          if (error) {
-            lastSentMovement = null;
-            return;
-          }
+      pendingAction = {
+        movement: getMovement(),
+        run: action,
+      };
 
-          if (!response?.ok) {
-            if (response?.player) {
-              correctPosition(response.player);
-            } else {
-              lastSentMovement = null;
-            }
-          }
-        },
-      );
+      return true;
     },
 
     dispose() {
       isDisposed = true;
+      pendingAction = null;
     },
   };
 };
