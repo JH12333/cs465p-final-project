@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { bombDelay } from '../src/bombStore.js';
 import {
   authenticatePlayer,
   createRoom,
   getRoomInfo,
   joinRoom,
   leaveRoom,
+  placePlayerBomb,
   RoomError,
   setPlayerReady,
   setRoomStatus,
   startGame,
   updatePlayerMovement,
 } from '../src/roomStore.js';
-import { createMapData } from '../src/gameMap.js';
+import { createMapData, tileTypes } from '../src/gameMap.js';
 
 test('creates a room with one host player', () => {
   const { playerId, room } = createRoom('  Alice  ');
@@ -549,4 +552,130 @@ test('clears game state when a room returns to waiting', () => {
   assert.equal(updatedRoom.status, 'waiting');
   assert.equal('game' in updatedRoom, false);
   assert.equal('game' in getRoomInfo(room.code), false);
+});
+
+test('rejects bomb placement outside an active match or by a nonmember', () => {
+  const waiting = createRoom('Waiting');
+  const { alice, room } = createStartedMatch();
+
+  assert.throws(
+    () => placePlayerBomb(waiting.room.code, waiting.playerId),
+    { name: 'RoomError', status: 409 },
+  );
+
+  assert.throws(
+    () => placePlayerBomb(room.code, waiting.playerId),
+    { name: 'RoomError', status: 404 },
+  );
+
+  assert.deepEqual(getRoomInfo(room.code).game.bombs, []);
+  leaveRoom(waiting.room.code, waiting.playerId);
+  leaveRoom(room.code, alice.playerId);
+});
+
+test('stores accepted bombs without exposing timers or allowing duplicates', (t) => {
+  const { alice, room } = createStartedMatch();
+  t.after(() => setRoomStatus(room.code, 'waiting'));
+
+  const result = placePlayerBomb(room.code, alice.playerId);
+  const updatedRoom = getRoomInfo(room.code);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(updatedRoom.game.bombs, [result.bomb]);
+  assert.equal('bombTimers' in updatedRoom, false);
+
+  assert.deepEqual(placePlayerBomb(room.code, alice.playerId), {
+    ok: false,
+    error: 'Player already has an active bomb',
+  });
+
+  assert.equal(getRoomInfo(room.code).game.bombs.length, 1);
+});
+
+test('automatically detonates bombs after their owner leaves', {
+  timeout: 10000,
+}, async (t) => {
+  const { alice, bob, room } = createStartedMatch();
+  const other = createStartedMatch();
+  t.after(() => leaveRoom(room.code, bob.playerId));
+
+  const events = [];
+
+  const result = placePlayerBomb(room.code, alice.playerId, (event) => {
+    events.push(event);
+  });
+
+  assert.equal(result.ok, true);
+  leaveRoom(room.code, alice.playerId);
+
+  assert.equal(getRoomInfo(room.code).game.bombs.length, 1);
+  assert.deepEqual(events, []);
+
+  await delay(bombDelay + 100);
+
+  assert.deepEqual(events, [{
+    roomCode: room.code,
+    bombId: result.bomb.id,
+    affectedTiles: [
+      { row: 1, column: 1 },
+      { row: 2, column: 1 },
+      { row: 3, column: 1 },
+      { row: 1, column: 2 },
+      { row: 1, column: 3 },
+    ],
+    destroyedCrates: [
+      { row: 3, column: 1 },
+      { row: 1, column: 3 },
+    ],
+  }]);
+
+  const { game } = getRoomInfo(room.code);
+
+  assert.equal(game.bombs.length, 0);
+  assert.equal(game.tiles[1][3], tileTypes.EMPTY);
+  assert.equal(game.tiles[3][1], tileTypes.EMPTY);
+  assert.deepEqual(getRoomInfo(other.room.code).game, other.room.game);
+});
+
+test('cancels pending explosions when rooms are deleted or matches reset', {
+  timeout: 10000,
+}, async () => {
+  const deleted = createStartedMatch();
+  const reset = createStartedMatch();
+  const events = [];
+
+  const onExploded = (event) => {
+    events.push(event);
+  };
+
+  assert.equal(placePlayerBomb(
+    deleted.room.code,
+    deleted.alice.playerId,
+    onExploded,
+  ).ok, true);
+
+  assert.equal(placePlayerBomb(
+    reset.room.code,
+    reset.alice.playerId,
+    onExploded,
+  ).ok, true);
+
+  leaveRoom(deleted.room.code, deleted.alice.playerId);
+  assert.equal(leaveRoom(deleted.room.code, deleted.bob.playerId), null);
+
+  setRoomStatus(reset.room.code, 'waiting');
+
+  const nextMatch = startGame(
+    reset.room.code,
+    reset.alice.playerId,
+    [reset.alice.playerId, reset.bob.playerId],
+  );
+
+  await delay(bombDelay + 100);
+
+  assert.deepEqual(events, []);
+  assert.throws(() => getRoomInfo(deleted.room.code), RoomError);
+  assert.deepEqual(getRoomInfo(reset.room.code).game, nextMatch.game);
+  assert.deepEqual(nextMatch.game.bombs, []);
+  assert.deepEqual(nextMatch.game.tiles, createMapData());
 });

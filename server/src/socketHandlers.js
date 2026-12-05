@@ -2,6 +2,7 @@ import {
   authenticatePlayer,
   getRoomInfo,
   leaveRoom,
+  placePlayerBomb,
   RoomError,
   setPlayerReady,
   startGame,
@@ -39,6 +40,10 @@ const registerSocketHandlers = (io) => {
     if (room) {
       io.to(`room:${room.code}`).emit('room:update', room);
     }
+  };
+
+  const broadcastExplosion = (explosion) => {
+    io.to(`room:${explosion.roomCode}`).emit('bomb:exploded', explosion);
   };
 
   io.use((socket, next) => {
@@ -173,6 +178,39 @@ const registerSocketHandlers = (io) => {
         sendAcknowledgment(callback, result);
       } catch (error) {
         handleRoomError(error, callback);
+      }
+    });
+
+    socket.on('bomb:place', (...args) => {
+      const acknowledge = args[args.length - 1];
+      const payloadCount = typeof acknowledge === 'function'
+        ? args.length - 1
+        : args.length;
+
+      if (payloadCount !== 0) {
+        sendAcknowledgment(acknowledge, {
+          ok: false,
+          error: 'Bomb placement does not accept a payload',
+        });
+        return;
+      }
+
+      try {
+        const result = placePlayerBomb(roomCode, playerId, broadcastExplosion);
+
+        if (!result.ok) {
+          sendAcknowledgment(acknowledge, result);
+          return;
+        }
+
+        io.to(`room:${roomCode}`).emit('bomb:placed', {
+          roomCode,
+          bomb: result.bomb,
+        });
+
+        sendAcknowledgment(acknowledge, result);
+      } catch (error) {
+        handleRoomError(error, acknowledge);
       }
     });
 
