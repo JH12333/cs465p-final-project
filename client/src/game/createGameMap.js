@@ -1,11 +1,4 @@
-import {
-  BoxGeometry,
-  GridHelper,
-  Group,
-  Mesh,
-  MeshStandardMaterial,
-  PlaneGeometry,
-} from 'three';
+import { BoxGeometry, GridHelper, Group, Mesh, MeshStandardMaterial, PlaneGeometry } from 'three';
 import {
   cellSize,
   createMapData,
@@ -19,8 +12,8 @@ import {
 const wallHeight = 2.4;
 const crateHeight = 2;
 
-const createGameMap = (scene) => {
-  const tiles = createMapData();
+const createGameMap = (scene, initialTiles = createMapData()) => {
+  const tiles = initialTiles.map((row) => [...row]);
   const obstacles = new Map();
   const mapGroup = new Group();
 
