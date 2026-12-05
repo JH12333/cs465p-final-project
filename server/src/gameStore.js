@@ -36,6 +36,7 @@ export const createGameState = (players) => {
 
   return {
     tiles: createMapData(),
+    bombs: [],
     players: players.map(({ id, nickname }, index) => ({
       id,
       nickname,
@@ -46,9 +47,10 @@ export const createGameState = (players) => {
 };
 
 // Return a snapshot without exposing mutable internal state.
-export const serializeGameState = ({ tiles, players }) => ({
+export const serializeGameState = ({ tiles, players, bombs }) => ({
   tiles: tiles.map((row) => [...row]),
   players: players.map(serializeGamePlayer),
+  bombs: bombs.map((bomb) => ({ ...bomb })),
 });
 
 // Remove a player from an active match.

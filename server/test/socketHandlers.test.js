@@ -10,6 +10,8 @@ import {
   setPlayerReady,
   setRoomStatus,
 } from '../src/roomStore.js';
+import { bombDelay } from '../src/bombStore.js';
+import { tileTypes } from '../src/gameMap.js';
 
 const startTestServer = async (t) => {
   const { httpServer, io } = createGameServer({
@@ -910,6 +912,7 @@ test('broadcasts initial game state and valid player movements', {
 
   assert.equal(room.game.tiles.length, 13);
   assert.equal(room.game.players.length, 2);
+  assert.deepEqual(room.game.bombs, []);
 
   assert.deepEqual(room.game.players[0].position, {
     x: -10,
@@ -1167,4 +1170,274 @@ test('removes players who leave an active game', {
     updatedRoom.game.players[0].id,
     alice.playerId,
   );
+});
+
+test('synchronizes bomb placement, explosions, and destroyed crates', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+  const {
+    alice,
+    first,
+    second,
+    room,
+  } = await startConnectedMatch(t, url);
+
+  const firstPlaced = once(first, 'bomb:placed');
+  const secondPlaced = once(second, 'bomb:placed');
+  const firstExploded = once(first, 'bomb:exploded');
+  const secondExploded = once(second, 'bomb:exploded');
+
+  const beforePlacement = Date.now();
+
+  const response = await first
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.equal(response.ok, true);
+
+  const { bomb } = response;
+
+  assert.equal(bomb.playerId, alice.playerId);
+  assert.equal(bomb.row, 1);
+  assert.equal(bomb.column, 1);
+  assert.ok(bomb.detonateAt >= beforePlacement + bombDelay);
+
+  const [[firstUpdate], [secondUpdate]] = await Promise.all([
+    firstPlaced,
+    secondPlaced,
+  ]);
+
+  assert.deepEqual(firstUpdate, {
+    roomCode: room.code,
+    bomb,
+  });
+  assert.deepEqual(firstUpdate, secondUpdate);
+
+  const [[firstExplosion], [secondExplosion]] = await Promise.all([
+    firstExploded,
+    secondExploded,
+  ]);
+
+  assert.ok(Date.now() >= bomb.detonateAt);
+  assert.deepEqual(firstExplosion, secondExplosion);
+
+  assert.deepEqual(firstExplosion, {
+    roomCode: room.code,
+    bombId: bomb.id,
+    affectedTiles: [
+      { row: 1, column: 1 },
+      { row: 2, column: 1 },
+      { row: 3, column: 1 },
+      { row: 1, column: 2 },
+      { row: 1, column: 3 },
+    ],
+    destroyedCrates: [
+      { row: 3, column: 1 },
+      { row: 1, column: 3 },
+    ],
+  });
+
+  const { game } = getRoomInfo(room.code);
+
+  assert.deepEqual(game.bombs, []);
+  assert.equal(game.tiles[1][3], tileTypes.EMPTY);
+  assert.equal(game.tiles[3][1], tileTypes.EMPTY);
+  assert.equal(game.tiles[0][1], tileTypes.WALL);
+
+  const nextBomb = await first
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.equal(nextBomb.ok, true);
+  assert.notEqual(nextBomb.bomb.id, bomb.id);
+});
+
+test('rejects duplicate bombs and client-controlled placement data', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    alice,
+    bob,
+    first,
+    second,
+    room,
+  } = await startConnectedMatch(t, url);
+
+  const firstUpdates = [];
+  const secondUpdates = [];
+
+  first.on('bomb:placed', (update) => {
+    firstUpdates.push(update);
+  });
+
+  second.on('bomb:placed', (update) => {
+    secondUpdates.push(update);
+  });
+
+  const invalidResponse = await first
+    .timeout(3000)
+    .emitWithAck('bomb:place', {
+      playerId: bob.playerId,
+      row: 5,
+      column: 5,
+      detonateAt: 0,
+    });
+
+  assert.deepEqual(invalidResponse, {
+    ok: false,
+    error: 'Bomb placement does not accept a payload',
+  });
+
+  assert.deepEqual(getRoomInfo(room.code).game.bombs, []);
+
+  const accepted = await first
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.bomb.playerId, alice.playerId);
+
+  const duplicate = await first
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.deepEqual(duplicate, {
+    ok: false,
+    error: 'Player already has an active bomb',
+  });
+
+  const other = await second
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.equal(other.ok, true);
+
+  // Wait for a later acknowledgment on the first connection.
+  await first.timeout(3000).emitWithAck('player:move', {
+    position: { x: -10, z: -10 },
+    rotationY: 0,
+  });
+
+  assert.deepEqual(firstUpdates, secondUpdates);
+  assert.equal(firstUpdates.length, 2);
+
+  assert.deepEqual(
+    getRoomInfo(room.code).game.bombs,
+    [accepted.bomb, other.bomb],
+  );
+});
+
+test('rejects bomb placement before the game starts', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const { first } = await createConnectedPlayers(t, url);
+
+  const response = await first
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.deepEqual(response, {
+    ok: false,
+    error: 'Game is not active',
+  });
+});
+
+test('isolates bomb placement and explosion events between rooms', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const firstMatch = await startConnectedMatch(t, url);
+  const secondMatch = await startConnectedMatch(t, url);
+
+  const otherBombs = [];
+  const otherExplosions = [];
+
+  secondMatch.first.on('bomb:placed', (event) => {
+    otherBombs.push(event);
+  });
+
+  secondMatch.first.on('bomb:exploded', (event) => {
+    otherExplosions.push(event);
+  });
+
+  const explosionPromise = once(firstMatch.first, 'bomb:exploded');
+
+  const response = await firstMatch.first
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.equal(response.ok, true);
+
+  const [explosion] = await explosionPromise;
+
+  assert.equal(explosion.roomCode, firstMatch.room.code);
+  assert.equal(explosion.bombId, response.bomb.id);
+
+  // Wait for a later response on the other room's connection.
+  const movement = await secondMatch.first
+    .timeout(3000)
+    .emitWithAck('player:move', {
+      position: { x: -10, z: -10 },
+      rotationY: -Math.PI / 2,
+    });
+
+  assert.equal(movement.ok, true);
+  assert.deepEqual(otherBombs, []);
+  assert.deepEqual(otherExplosions, []);
+
+  assert.deepEqual(
+    getRoomInfo(secondMatch.room.code).game,
+    secondMatch.room.game,
+  );
+});
+
+test('broadcasts explosions after the bomb owner disconnects', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+
+  const {
+    bob,
+    first,
+    second,
+    room,
+  } = await startConnectedMatch(t, url);
+
+  const placedPromise = once(second, 'bomb:placed');
+  const explosionPromise = once(second, 'bomb:exploded');
+
+  const response = await first
+    .timeout(3000)
+    .emitWithAck('bomb:place');
+
+  assert.equal(response.ok, true);
+
+  await placedPromise;
+
+  const updatePromise = once(second, 'room:update');
+
+  first.disconnect();
+
+  const [updatedRoom] = await updatePromise;
+
+  assert.equal(updatedRoom.game.players.length, 1);
+  assert.equal(updatedRoom.game.players[0].id, bob.playerId);
+  assert.deepEqual(updatedRoom.game.bombs, [response.bomb]);
+
+  const [explosion] = await explosionPromise;
+
+  assert.equal(explosion.roomCode, room.code);
+  assert.equal(explosion.bombId, response.bomb.id);
+
+  const { game } = getRoomInfo(room.code);
+
+  assert.deepEqual(game.bombs, []);
+  assert.equal(game.tiles[1][3], tileTypes.EMPTY);
+  assert.equal(game.tiles[3][1], tileTypes.EMPTY);
 });

@@ -11,6 +11,7 @@ import {
   createSpawnPositions,
   tileTypes,
 } from '../src/gameMap.js';
+import { placeGameBomb } from '../src/bombStore.js';
 
 const createPlayers = () => [
   {
@@ -46,6 +47,7 @@ test('initializes game states for two to four players', () => {
     const spawns = createSpawnPositions(playerCount);
 
     assert.deepEqual(game.tiles, createMapData());
+    assert.deepEqual(game.bombs, []);
     assert.equal(game.players.length, playerCount);
 
     game.players.forEach((player, index) => {
@@ -339,4 +341,20 @@ test('maintains independent movement credit for each player and match', () => {
     ).ok,
     true,
   );
+});
+
+test('serializes independent bomb state without exposing mutable data', () => {
+  const first = createGameState(createPlayers());
+  const second = createGameState(createPlayers());
+  placeGameBomb(first, 'player-1', 1000);
+
+  const snapshot = serializeGameState(first);
+
+  assert.deepEqual(snapshot.bombs, first.bombs);
+  snapshot.bombs[0].row = 99;
+  snapshot.bombs.pop();
+
+  assert.equal(first.bombs.length, 1);
+  assert.equal(first.bombs[0].row, 1);
+  assert.deepEqual(second.bombs, []);
 });

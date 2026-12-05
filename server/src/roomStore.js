@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { detonateGameBomb, placeGameBomb } from './bombStore.js';
 import {
   createGameState,
   removeGamePlayer,
@@ -77,6 +78,46 @@ const findRoom = (code) => {
   return room;
 };
 
+const clearBombTimers = (room) => {
+  room.bombTimers.forEach((timer) => clearTimeout(timer));
+  room.bombTimers.clear();
+};
+
+const scheduleBomb = (room, bomb, onExploded) => {
+  const game = room.game;
+  const { id, detonateAt } = bomb;
+
+  const detonate = () => {
+    if (
+      rooms.get(room.code) !== room
+      || room.game !== game
+      || room.status !== 'playing'
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+
+    if (now < detonateAt) {
+      room.bombTimers.set(id, setTimeout(detonate, detonateAt - now));
+      return;
+    }
+
+    room.bombTimers.delete(id);
+
+    const explosion = detonateGameBomb(game, id, now);
+
+    if (explosion) {
+      onExploded?.({ roomCode: room.code, ...explosion });
+    }
+  };
+
+  room.bombTimers.set(
+    id,
+    setTimeout(detonate, Math.max(0, detonateAt - Date.now())),
+  );
+};
+
 const createPlayer = (nickname) => ({
   id: randomUUID(),
   nickname,
@@ -93,6 +134,7 @@ export const createRoom = (nickname) => {
     status: 'waiting',
     players: [player],
     game: null,
+    bombTimers: new Map(),
   };
 
   rooms.set(room.code, room);
@@ -147,6 +189,7 @@ export const leaveRoom = (code, playerId) => {
   room.players.splice(playerIndex, 1);
 
   if (room.players.length === 0) {
+    clearBombTimers(room);
     rooms.delete(room.code);
 
     return null;
@@ -163,6 +206,7 @@ export const setRoomStatus = (code, status) => {
   }
 
   if (status === 'waiting') {
+    clearBombTimers(room);
     room.game = null;
   }
 
@@ -252,6 +296,26 @@ export const updatePlayerMovement = (
     playerId,
     movement,
   );
+};
+
+export const placePlayerBomb = (code, playerId, onExploded) => {
+  const room = findRoom(code);
+
+  if (!room.players.some(({ id }) => id === playerId)) {
+    throw new RoomError('Player not found', 404);
+  }
+
+  if (room.status !== 'playing' || !room.game) {
+    throw new RoomError('Game is not active', 409);
+  }
+
+  const result = placeGameBomb(room.game, playerId);
+
+  if (result.ok) {
+    scheduleBomb(room, result.bomb, onExploded);
+  }
+
+  return result;
 };
 
 export const authenticatePlayer = (
