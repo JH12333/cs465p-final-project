@@ -8,12 +8,18 @@ import {
   WebGLRenderer,
 } from 'three';
 import createBombManager from './createBombManager';
+import createBombSync from './createBombSync';
 import createGameMap from './createGameMap';
 import createPlayerCollision from './createPlayerCollision';
 import createPlayerControls from './createPlayerControls';
 import createPlayerSync from './createPlayerSync';
 import createRemotePlayers from './createRemotePlayers';
-import { gridSize, gridToWorld, spawnPoints } from './mapData';
+import {
+  gridSize,
+  gridToWorld,
+  spawnPoints,
+  tileTypes,
+} from './mapData';
 
 const emptyPlayerStates = [];
 const playerColors = [0x397bd1, 0xdf6659, 0x65ad79, 0xdcb34b];
@@ -27,10 +33,14 @@ const GameScene = function GameScene({
 }) {
   const containerRef = useRef(null);
   const remotePlayersRef = useRef(null);
+  const gameSystemsRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [initialGame] = useState(() => game);
 
   const { row: spawnRow, column: spawnColumn } = spawnPoint;
+  const bombs = game?.bombs;
+  const tiles = game?.tiles;
+  const explosions = game?.explosions;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -78,8 +88,13 @@ const GameScene = function GameScene({
     // Create collision detection using the current map data.
     const playerCollision = createPlayerCollision(gameMap.tiles);
 
-    // Keep local-only bomb destruction disabled in multiplayer until #13.
-    const bombManager = initialGame ? null : createBombManager(scene, gameMap);
+    // Manage bomb rendering in both local and multiplayer modes.
+    const bombManager = createBombManager(scene, gameMap);
+
+    gameSystemsRef.current = {
+      gameMap,
+      bombManager,
+    };
 
     // Create the remote player rendering system.
     const remotePlayers = createRemotePlayers(scene);
@@ -89,13 +104,23 @@ const GameScene = function GameScene({
       ? createPlayerSync(socket, camera)
       : null;
 
+    const bombSync = playerSync
+      ? createBombSync(socket, playerSync)
+      : null;
+
     // Keep pointer lock and keyboard state separate from scene rendering.
     const playerControls = createPlayerControls(
       camera,
       renderer.domElement,
       setIsPlaying,
       playerCollision,
-      () => bombManager?.placeBomb(camera.position),
+      () => {
+        if (initialGame) {
+          bombSync?.placeBomb();
+        } else {
+          bombManager.placeBomb(camera.position);
+        }
+      },
     );
 
     // Add ambient lighting
@@ -143,7 +168,7 @@ const GameScene = function GameScene({
       }
 
       playerSync?.update(time);
-      bombManager?.update(time);
+      bombManager.update(time);
 
       renderer.render(scene, camera);
       animationId = requestAnimationFrame(animate);
@@ -157,6 +182,8 @@ const GameScene = function GameScene({
 
       // Remove pointer lock and keyboard listeners before releasing the renderer.
       playerControls.dispose();
+
+      bombSync?.dispose();
       playerSync?.dispose();
 
       window.removeEventListener('resize', handleResize);
@@ -164,7 +191,9 @@ const GameScene = function GameScene({
       remotePlayersRef.current = null;
       remotePlayers.dispose();
 
-      bombManager?.dispose();
+      gameSystemsRef.current = null;
+
+      bombManager.dispose();
       gameMap.dispose();
 
       renderer.dispose();
@@ -192,6 +221,49 @@ const GameScene = function GameScene({
     spawnColumn,
   ]);
 
+  // Synchronize server-authoritative bombs and map changes.
+  useEffect(() => {
+    const gameSystems = gameSystemsRef.current;
+
+    if (!gameSystems || !tiles) {
+      return;
+    }
+
+    const { gameMap, bombManager } = gameSystems;
+
+    bombManager.syncBombs(bombs ?? []);
+
+    // Remove crates destroyed on the server.
+    tiles.forEach((row, rowIndex) => {
+      row.forEach((tile, columnIndex) => {
+        if (
+          tile === tileTypes.EMPTY
+          && gameMap.tiles[rowIndex][columnIndex] === tileTypes.CRATE
+        ) {
+          gameMap.destroyCrate(rowIndex, columnIndex);
+        }
+      });
+    });
+
+    // Render explosions using the server-calculated affected tiles.
+    (explosions ?? []).forEach((explosion) => {
+      bombManager.showExplosion(
+        explosion.affectedTiles,
+        explosion.receivedAt,
+        explosion.bombId,
+      );
+    });
+  }, [
+    bombs,
+    tiles,
+    explosions,
+    initialGame,
+    localPlayerId,
+    socket,
+    spawnRow,
+    spawnColumn,
+  ]);
+
   return (
     <div
       ref={containerRef}
@@ -201,11 +273,7 @@ const GameScene = function GameScene({
         <div className="controls-hint">
           <p>Click to play</p>
           <p>WASD: Move | Mouse: Look around | Esc: Unlock</p>
-          {initialGame ? (
-            <p>Bombs are disabled in multiplayer mode</p>
-          ) : (
-            <p>Space: Place bomb</p>
-          )}
+          <p>Space: Place bomb</p>
         </div>
       )}
     </div>

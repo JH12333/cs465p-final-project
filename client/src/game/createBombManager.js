@@ -7,13 +7,7 @@ import {
   SphereGeometry,
 } from 'three';
 import calculateExplosion from './calculateExplosion';
-import {
-  cellSize,
-  getTile,
-  gridToWorld,
-  tileTypes,
-  worldToGrid,
-} from './mapData';
+import { cellSize, getTile, gridToWorld, tileTypes, worldToGrid } from './mapData';
 
 const bombRadius = 0.3;
 const bombDelay = 3000;
@@ -23,7 +17,9 @@ const explosionHeight = 2;
 
 const createBombManager = (scene, gameMap) => {
   let activeBomb = null;
-  let explosionEndsAt = null;
+
+  const networkBombs = new Map();
+  const explosionEffects = new Map();
 
   const explosionGroup = new Group();
   scene.add(explosionGroup);
@@ -36,11 +32,7 @@ const createBombManager = (scene, gameMap) => {
   });
 
   // Create shared explosion resources.
-  const explosionGeometry = new BoxGeometry(
-    cellSize * 0.9,
-    explosionHeight,
-    cellSize * 0.9,
-  );
+  const explosionGeometry = new BoxGeometry(cellSize * 0.9, explosionHeight, cellSize * 0.9);
 
   const explosionMaterial = new MeshBasicMaterial({
     color: 0xffaa00,
@@ -48,6 +40,49 @@ const createBombManager = (scene, gameMap) => {
     opacity: 0.7,
     depthWrite: false,
   });
+
+  const createBombMesh = (row, column) => {
+    const { x, z } = gridToWorld(row, column);
+    const mesh = new Mesh(bombGeometry, bombMaterial);
+
+    mesh.position.set(x, bombRadius, z);
+    scene.add(mesh);
+
+    return mesh;
+  };
+
+  // Create a bomb from the authoritative game state.
+  const addBomb = ({ id, row, column }) => {
+    if (networkBombs.has(id)) {
+      return;
+    }
+
+    networkBombs.set(id, createBombMesh(row, column));
+  };
+
+  const removeBomb = (id) => {
+    const mesh = networkBombs.get(id);
+
+    if (!mesh) {
+      return;
+    }
+
+    scene.remove(mesh);
+    networkBombs.delete(id);
+  };
+
+  // Synchronize the rendered bombs with the server snapshot.
+  const syncBombs = (bombs) => {
+    const bombIds = new Set(bombs.map(({ id }) => id));
+
+    networkBombs.forEach((mesh, id) => {
+      if (!bombIds.has(id)) {
+        removeBomb(id);
+      }
+    });
+
+    bombs.forEach(addBomb);
+  };
 
   // Place a bomb at the center of the player's current tile.
   const placeBomb = (position) => {
@@ -61,11 +96,7 @@ const createBombManager = (scene, gameMap) => {
       return false;
     }
 
-    const { x, z } = gridToWorld(row, column);
-    const mesh = new Mesh(bombGeometry, bombMaterial);
-
-    mesh.position.set(x, bombRadius, z);
-    scene.add(mesh);
+    const mesh = createBombMesh(row, column);
 
     activeBomb = {
       row,
@@ -77,7 +108,33 @@ const createBombManager = (scene, gameMap) => {
     return true;
   };
 
-  // Detonate the active bomb and update the map.
+  // Render each explosion with an independent lifetime.
+  const showExplosion = (affectedTiles, time = performance.now(), id = Symbol('explosion')) => {
+    const endsAt = time + explosionDuration;
+
+    if (explosionEffects.has(id) || performance.now() >= endsAt) {
+      return;
+    }
+
+    const group = new Group();
+
+    affectedTiles.forEach(({ row, column }) => {
+      const { x, z } = gridToWorld(row, column);
+      const effect = new Mesh(explosionGeometry, explosionMaterial);
+
+      effect.position.set(x, explosionHeight / 2, z);
+      group.add(effect);
+    });
+
+    explosionGroup.add(group);
+
+    explosionEffects.set(id, {
+      group,
+      endsAt,
+    });
+  };
+
+  // Detonate the active bomb in local mode.
   const explode = (time) => {
     const { row, column, mesh } = activeBomb;
 
@@ -91,31 +148,39 @@ const createBombManager = (scene, gameMap) => {
       explosionRange,
     );
 
-    destroyedCrates.forEach((position) => {
-      gameMap.destroyCrate(position.row, position.column);
+    destroyedCrates.forEach((crate) => {
+      gameMap.destroyCrate(crate.row, crate.column);
     });
 
-    // Create visual effects for every affected tile.
-    affectedTiles.forEach((position) => {
-      const { x, z } = gridToWorld(position.row, position.column);
-      const effect = new Mesh(explosionGeometry, explosionMaterial);
+    showExplosion(affectedTiles, time);
+  };
 
-      effect.position.set(x, explosionHeight / 2, z);
-      explosionGroup.add(effect);
-    });
+  const animateBomb = (mesh, time) => {
+    const scale = 1 + Math.sin(time / 100) * 0.1;
 
-    explosionEndsAt = time + explosionDuration;
+    mesh.scale.setScalar(scale);
+    mesh.position.y = bombRadius * scale;
   };
 
   return {
     placeBomb,
+    syncBombs,
+    showExplosion,
 
     update(time) {
       // Remove expired explosion effects.
-      if (explosionEndsAt !== null && time >= explosionEndsAt) {
-        explosionGroup.clear();
-        explosionEndsAt = null;
-      }
+      explosionEffects.forEach(({ group, endsAt }, id) => {
+        if (time >= endsAt) {
+          explosionGroup.remove(group);
+          group.clear();
+          explosionEffects.delete(id);
+        }
+      });
+
+      // Animate server-controlled bombs.
+      networkBombs.forEach((mesh) => {
+        animateBomb(mesh, time);
+      });
 
       if (activeBomb === null) {
         return;
@@ -126,10 +191,7 @@ const createBombManager = (scene, gameMap) => {
         return;
       }
 
-      // Make the bomb pulse before exploding.
-      const scale = 1 + Math.sin(time / 100) * 0.1;
-      activeBomb.mesh.scale.setScalar(scale);
-      activeBomb.mesh.position.y = bombRadius * scale;
+      animateBomb(activeBomb.mesh, time);
     },
 
     dispose() {
@@ -138,9 +200,20 @@ const createBombManager = (scene, gameMap) => {
         activeBomb = null;
       }
 
+      networkBombs.forEach((mesh) => {
+        scene.remove(mesh);
+      });
+
+      networkBombs.clear();
+
+      explosionEffects.forEach(({ group }) => {
+        group.clear();
+      });
+
+      explosionEffects.clear();
+
       scene.remove(explosionGroup);
       explosionGroup.clear();
-      explosionEndsAt = null;
 
       bombGeometry.dispose();
       bombMaterial.dispose();
