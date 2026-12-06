@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { io as createClient } from 'socket.io-client';
 import createGameServer from '../src/createGameServer.js';
 import {
@@ -11,7 +12,7 @@ import {
   setRoomStatus,
 } from '../src/roomStore.js';
 import { bombDelay } from '../src/bombStore.js';
-import { tileTypes } from '../src/gameMap.js';
+import { createMapData, tileTypes } from '../src/gameMap.js';
 
 const startTestServer = async (t) => {
   const { httpServer, io } = createGameServer({
@@ -859,24 +860,25 @@ test('rejects game start when a room member is not connected', {
   );
 });
 
-const startConnectedMatch = async (t, url) => {
+const startConnectedMatch = async (t, url, extraNicknames = []) => {
   const players = await createConnectedPlayers(t, url);
-  const { first, second } = players;
+  const { alice, first, second } = players;
+  const extraPlayers = extraNicknames.map((name) => joinRoom(alice.room.code, name));
+  const extraSockets = extraPlayers.map((player) => (
+    createTestClient(t, url, getCredentials(player))
+  ));
 
-  await updateReadyAndWait(
-    first,
-    true,
-    [first, second],
-  );
+  await Promise.all(extraSockets.map(connectWithRoomUpdate));
 
-  await updateReadyAndWait(
-    second,
-    true,
-    [first, second],
-  );
+  const recipients = [first, second, ...extraSockets];
 
-  const firstStarted = once(first, 'game:started');
-  const secondStarted = once(second, 'game:started');
+  // Each player sends readiness on its own authenticated connection.
+  const readyResponses = await Promise.all(recipients.map((socket) => (
+    socket.timeout(3000).emitWithAck('player:ready', true)
+  )));
+  readyResponses.forEach((response) => assert.deepEqual(response, { ok: true }));
+
+  const startedPromises = recipients.map((socket) => once(socket, 'game:started'));
 
   const response = await first
     .timeout(3000)
@@ -884,15 +886,13 @@ const startConnectedMatch = async (t, url) => {
 
   assert.deepEqual(response, { ok: true });
 
-  const [[firstRoom], [secondRoom]] = await Promise.all([
-    firstStarted,
-    secondStarted,
-  ]);
-
-  assert.deepEqual(firstRoom, secondRoom);
+  const [[firstRoom], ...otherRooms] = await Promise.all(startedPromises);
+  otherRooms.forEach(([room]) => assert.deepEqual(room, firstRoom));
 
   return {
     ...players,
+    extraPlayers,
+    extraSockets,
     room: firstRoom,
   };
 };
@@ -1123,10 +1123,20 @@ test('removes disconnected players from active game state', {
   } = await startConnectedMatch(t, url);
 
   const updatePromise = once(first, 'room:update');
+  const finishedPromise = once(first, 'game:finished');
 
   second.disconnect();
 
   const [updatedRoom] = await updatePromise;
+  const [finishedRoom] = await finishedPromise;
+
+  assert.deepEqual(finishedRoom, updatedRoom);
+  assert.equal(finishedRoom.status, 'finished');
+  assert.deepEqual(finishedRoom.game.result, {
+    type: 'winner',
+    winnerId: alice.playerId,
+    winnerNickname: 'Alice',
+  });
 
   assert.equal(updatedRoom.players.length, 1);
   assert.equal(updatedRoom.game.players.length, 1);
@@ -1154,6 +1164,7 @@ test('removes players who leave an active game', {
   } = await startConnectedMatch(t, url);
 
   const updatePromise = once(first, 'room:update');
+  const finishedPromise = once(first, 'game:finished');
 
   const response = await second
     .timeout(3000)
@@ -1162,6 +1173,15 @@ test('removes players who leave an active game', {
   assert.deepEqual(response, { ok: true });
 
   const [updatedRoom] = await updatePromise;
+  const [finishedRoom] = await finishedPromise;
+
+  assert.deepEqual(finishedRoom, updatedRoom);
+  assert.equal(finishedRoom.status, 'finished');
+  assert.deepEqual(finishedRoom.game.result, {
+    type: 'winner',
+    winnerId: alice.playerId,
+    winnerNickname: 'Alice',
+  });
 
   assert.equal(updatedRoom.players.length, 1);
   assert.equal(updatedRoom.game.players.length, 1);
@@ -1249,8 +1269,10 @@ test('synchronizes bomb placement, explosions, and destroyed crates', {
     .timeout(3000)
     .emitWithAck('bomb:place');
 
-  assert.equal(nextBomb.ok, true);
-  assert.notEqual(nextBomb.bomb.id, bomb.id);
+  assert.deepEqual(nextBomb, {
+    ok: false,
+    error: 'Game is not active',
+  });
 });
 
 test('rejects duplicate bombs and client-controlled placement data', {
@@ -1357,6 +1379,8 @@ test('isolates bomb placement and explosion events between rooms', {
 
   const otherBombs = [];
   const otherExplosions = [];
+  const otherEliminations = [];
+  const otherFinishes = [];
 
   secondMatch.first.on('bomb:placed', (event) => {
     otherBombs.push(event);
@@ -1366,7 +1390,11 @@ test('isolates bomb placement and explosion events between rooms', {
     otherExplosions.push(event);
   });
 
+  secondMatch.first.on('player:eliminated', (event) => otherEliminations.push(event));
+  secondMatch.first.on('game:finished', (event) => otherFinishes.push(event));
+
   const explosionPromise = once(firstMatch.first, 'bomb:exploded');
+  const finishedPromise = once(firstMatch.first, 'game:finished');
 
   const response = await firstMatch.first
     .timeout(3000)
@@ -1375,6 +1403,7 @@ test('isolates bomb placement and explosion events between rooms', {
   assert.equal(response.ok, true);
 
   const [explosion] = await explosionPromise;
+  await finishedPromise;
 
   assert.equal(explosion.roomCode, firstMatch.room.code);
   assert.equal(explosion.bombId, response.bomb.id);
@@ -1390,6 +1419,8 @@ test('isolates bomb placement and explosion events between rooms', {
   assert.equal(movement.ok, true);
   assert.deepEqual(otherBombs, []);
   assert.deepEqual(otherExplosions, []);
+  assert.deepEqual(otherEliminations, []);
+  assert.deepEqual(otherFinishes, []);
 
   assert.deepEqual(
     getRoomInfo(secondMatch.room.code).game,
@@ -1397,7 +1428,7 @@ test('isolates bomb placement and explosion events between rooms', {
   );
 });
 
-test('broadcasts explosions after the bomb owner disconnects', {
+test('cancels pending bombs when the owner disconnects and the match ends', {
   timeout: 10000,
 }, async (t) => {
   const { url } = await startTestServer(t);
@@ -1410,7 +1441,8 @@ test('broadcasts explosions after the bomb owner disconnects', {
   } = await startConnectedMatch(t, url);
 
   const placedPromise = once(second, 'bomb:placed');
-  const explosionPromise = once(second, 'bomb:exploded');
+  const explosions = [];
+  second.on('bomb:exploded', (event) => explosions.push(event));
 
   const response = await first
     .timeout(3000)
@@ -1428,16 +1460,230 @@ test('broadcasts explosions after the bomb owner disconnects', {
 
   assert.equal(updatedRoom.game.players.length, 1);
   assert.equal(updatedRoom.game.players[0].id, bob.playerId);
-  assert.deepEqual(updatedRoom.game.bombs, [response.bomb]);
+  assert.equal(updatedRoom.status, 'finished');
+  assert.equal(updatedRoom.game.result.winnerId, bob.playerId);
+  assert.deepEqual(updatedRoom.game.bombs, []);
 
-  const [explosion] = await explosionPromise;
-
-  assert.equal(explosion.roomCode, room.code);
-  assert.equal(explosion.bombId, response.bomb.id);
+  await delay(bombDelay + 100);
+  assert.deepEqual(explosions, []);
 
   const { game } = getRoomInfo(room.code);
 
   assert.deepEqual(game.bombs, []);
-  assert.equal(game.tiles[1][3], tileTypes.EMPTY);
-  assert.equal(game.tiles[3][1], tileTypes.EMPTY);
+  assert.equal(game.tiles[1][3], tileTypes.CRATE);
+  assert.equal(game.tiles[3][1], tileTypes.CRATE);
+});
+
+test('broadcasts the winner and resets all members for a fresh match', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+  const {
+    alice, bob, first, second, room,
+  } = await startConnectedMatch(t, url);
+  const recipients = [first, second];
+  const order = [];
+  ['bomb:exploded', 'player:eliminated', 'room:update', 'game:finished']
+    .forEach((event) => second.on(event, () => order.push(event)));
+
+  const eliminated = recipients.map((socket) => once(socket, 'player:eliminated'));
+  const updates = recipients.map((socket) => once(socket, 'room:update'));
+  const finished = recipients.map((socket) => once(socket, 'game:finished'));
+
+  assert.equal((await first.timeout(3000).emitWithAck('bomb:place')).ok, true);
+
+  const eliminations = await Promise.all(eliminated);
+  eliminations.forEach(([event]) => assert.deepEqual(event, {
+    roomCode: room.code,
+    eliminatedPlayerIds: [alice.playerId],
+  }));
+
+  const snapshots = await Promise.all(updates);
+  const results = await Promise.all(finished);
+  const stored = getRoomInfo(room.code);
+  [...snapshots, ...results].forEach(([snapshot]) => assert.deepEqual(snapshot, stored));
+  assert.deepEqual(order, [
+    'bomb:exploded', 'player:eliminated', 'room:update', 'game:finished',
+  ]);
+  assert.equal(stored.status, 'finished');
+  assert.deepEqual(stored.game.result, {
+    type: 'winner', winnerId: bob.playerId, winnerNickname: 'Bob',
+  });
+  assert.deepEqual(stored.game.players.map(({ alive }) => alive), [false, true]);
+
+  // An eliminated member can return the whole room to the lobby.
+  const resetUpdates = recipients.map((socket) => once(socket, 'room:update'));
+  assert.deepEqual(await first.timeout(3000).emitWithAck('game:reset'), { ok: true });
+  const waitingRooms = await Promise.all(resetUpdates);
+  const waiting = getRoomInfo(room.code);
+  waitingRooms.forEach(([snapshot]) => assert.deepEqual(snapshot, waiting));
+  assert.equal(waiting.status, 'waiting');
+  assert.equal('game' in waiting, false);
+  assert.equal(waiting.players.length, 2);
+  assert.ok(waiting.players.every(({ ready }) => !ready));
+  assert.ok(recipients.every((socket) => socket.connected));
+
+  await updateReadyAndWait(first, true, recipients);
+  await updateReadyAndWait(second, true, recipients);
+  const restarted = recipients.map((socket) => once(socket, 'game:started'));
+  assert.deepEqual(await second.timeout(3000).emitWithAck('game:start'), { ok: true });
+  const next = getRoomInfo(room.code);
+  (await Promise.all(restarted)).forEach(([snapshot]) => assert.deepEqual(snapshot, next));
+  assert.equal(next.status, 'playing');
+  assert.equal(next.game.result, null);
+  assert.deepEqual(next.game.tiles, createMapData());
+  assert.deepEqual(next.game.bombs, []);
+  assert.ok(next.game.players.every(({ alive }) => alive));
+});
+
+test('synchronizes nonterminal eliminations and preserves the final result after departure', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+  const {
+    alice, first, second, room, extraPlayers, extraSockets,
+  } = await startConnectedMatch(t, url, ['Charlie']);
+  const [charlie] = extraPlayers;
+  const [third] = extraSockets;
+  const recipients = [first, second, third];
+  const finishes = [];
+  first.on('game:finished', (snapshot) => finishes.push(snapshot));
+  const eliminations = recipients.map((socket) => once(socket, 'player:eliminated'));
+  const updates = recipients.map((socket) => once(socket, 'room:update'));
+
+  assert.equal((await first.timeout(3000).emitWithAck('bomb:place')).ok, true);
+  (await Promise.all(eliminations)).forEach(([event]) => assert.deepEqual(event, {
+    roomCode: room.code,
+    eliminatedPlayerIds: [alice.playerId],
+  }));
+  const active = getRoomInfo(room.code);
+  (await Promise.all(updates)).forEach(([snapshot]) => assert.deepEqual(snapshot, active));
+  assert.equal(active.status, 'playing');
+  assert.equal(active.game.result, null);
+  assert.equal(active.players.length, 3);
+  assert.deepEqual(active.game.players.map(({ alive }) => alive), [false, true, true]);
+  assert.deepEqual(await first.timeout(3000).emitWithAck('bomb:place'), {
+    ok: false, error: 'Player is eliminated',
+  });
+  const movement = await first.timeout(3000).emitWithAck('player:move', {
+    position: { x: -9.5, z: -10 }, rotationY: 0,
+  });
+  assert.equal(movement.ok, false);
+  assert.equal(movement.error, 'Player is eliminated');
+  assert.equal(finishes.length, 0);
+
+  const finished = once(first, 'game:finished');
+  second.disconnect();
+  const [finalRoom] = await finished;
+  assert.equal(finalRoom.status, 'finished');
+  assert.equal(finalRoom.game.result.winnerId, charlie.playerId);
+
+  const departed = once(first, 'room:update');
+  assert.deepEqual(await third.timeout(3000).emitWithAck('room:leave'), { ok: true });
+  const [remaining] = await departed;
+  assert.deepEqual(remaining.game.result, finalRoom.game.result);
+  // A later response ensures earlier broadcasts on this connection were processed.
+  await first.timeout(3000).emitWithAck('bomb:place');
+  assert.equal(finishes.length, 1);
+});
+
+test('rejects premature and payload-bearing reset requests', {
+  timeout: 10000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+  const { first } = await createConnectedPlayers(t, url);
+  assert.deepEqual(await first.timeout(3000).emitWithAck('game:reset'), {
+    ok: false, error: 'Game is not finished',
+  });
+
+  const active = await startConnectedMatch(t, url);
+  assert.deepEqual(await active.first.timeout(3000).emitWithAck('game:reset'), {
+    ok: false, error: 'Game is not finished',
+  });
+  assert.deepEqual(await active.first.timeout(3000).emitWithAck('game:reset', {
+    roomCode: active.room.code,
+  }), {
+    ok: false, error: 'Game reset does not accept a payload',
+  });
+  assert.deepEqual(getRoomInfo(active.room.code), active.room);
+});
+
+// Move one world unit at a time, allowing the server to replenish movement credit.
+const moveAlong = async (socket, positions) => {
+  for (let index = 0; index < positions.length; index += 1) {
+    const [x, z] = positions[index];
+    // eslint-disable-next-line no-await-in-loop
+    await delay(250);
+    // eslint-disable-next-line no-await-in-loop
+    const result = await socket.timeout(3000).emitWithAck('player:move', {
+      position: { x, z }, rotationY: 0,
+    });
+    assert.equal(result.ok, true, result.error);
+  }
+};
+
+test('broadcasts a draw when the final two players share an explosion', {
+  timeout: 25000,
+}, async (t) => {
+  const { url } = await startTestServer(t);
+  const {
+    alice, bob, first, second, room,
+  } = await startConnectedMatch(t, url);
+
+  // Clear the crates blocking the top corridor, then escape around the corners.
+  await Promise.all([
+    moveAlong(first, [[-9, -10], [-8, -10]]),
+    moveAlong(second, [[9, -10], [8, -10]]),
+  ]);
+  const cleared = new Promise((resolve) => {
+    const events = [];
+    const collect = (event) => {
+      events.push(event);
+      if (events.length === 2) {
+        first.off('bomb:exploded', collect);
+        resolve(events);
+      }
+    };
+    first.on('bomb:exploded', collect);
+  });
+  const bombs = await Promise.all([first, second].map((socket) => (
+    socket.timeout(3000).emitWithAck('bomb:place')
+  )));
+  assert.ok(bombs.every(({ ok }) => ok));
+  await Promise.all([
+    moveAlong(first, [[-9, -10], [-10, -10], [-10, -9], [-10, -8]]),
+    moveAlong(second, [[9, -10], [10, -10], [10, -9], [10, -8]]),
+  ]);
+  await cleared;
+  const active = getRoomInfo(room.code);
+  assert.equal(active.status, 'playing');
+  assert.ok(active.game.players.every(({ alive }) => alive));
+  assert.equal(active.game.tiles[1][3], tileTypes.EMPTY);
+  assert.equal(active.game.tiles[1][9], tileTypes.EMPTY);
+
+  // Reach the same empty tile using only validated movement events.
+  await Promise.all([
+    moveAlong(first, [[-10, -9], [-10, -10], ...Array.from(
+      { length: 10 }, (_, index) => [index - 9, -10],
+    )]),
+    moveAlong(second, [[10, -9], [10, -10], ...Array.from(
+      { length: 10 }, (_, index) => [9 - index, -10],
+    )]),
+  ]);
+  const recipients = [first, second];
+  const eliminated = recipients.map((socket) => once(socket, 'player:eliminated'));
+  const finished = recipients.map((socket) => once(socket, 'game:finished'));
+  assert.equal((await first.timeout(3000).emitWithAck('bomb:place')).ok, true);
+
+  (await Promise.all(eliminated)).forEach(([event]) => assert.deepEqual(event, {
+    roomCode: room.code,
+    eliminatedPlayerIds: [alice.playerId, bob.playerId],
+  }));
+  const stored = getRoomInfo(room.code);
+  (await Promise.all(finished)).forEach(([snapshot]) => assert.deepEqual(snapshot, stored));
+  assert.equal(stored.status, 'finished');
+  assert.deepEqual(stored.game.result, {
+    type: 'draw', winnerId: null, winnerNickname: null,
+  });
+  assert.ok(stored.game.players.every(({ alive }) => !alive));
 });
