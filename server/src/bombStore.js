@@ -5,12 +5,15 @@ import { getTile, tileTypes, worldToGrid } from './gameMap.js';
 export const bombDelay = 3000;
 const explosionRange = 2;
 
-// Place a bomb using the player's authoritative position.
 export const placeGameBomb = (game, playerId, now = Date.now()) => {
   const player = game.players.find(({ id }) => id === playerId);
 
   if (!player) {
     return { ok: false, error: 'Player not found' };
+  }
+
+  if (!player.alive) {
+    return { ok: false, error: 'Player is eliminated' };
   }
 
   if (game.bombs.some((bomb) => bomb.playerId === playerId)) {
@@ -40,7 +43,6 @@ export const placeGameBomb = (game, playerId, now = Date.now()) => {
   return { ok: true, bomb: { ...bomb } };
 };
 
-// Resolve a due bomb against the current map and remove it.
 export const detonateGameBomb = (game, bombId, now = Date.now()) => {
   const bombIndex = game.bombs.findIndex(({ id }) => id === bombId);
 

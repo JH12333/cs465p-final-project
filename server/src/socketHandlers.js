@@ -3,6 +3,7 @@ import {
   getRoomInfo,
   leaveRoom,
   placePlayerBomb,
+  resetGame,
   RoomError,
   setPlayerReady,
   startGame,
@@ -42,8 +43,37 @@ const registerSocketHandlers = (io) => {
     }
   };
 
-  const broadcastExplosion = (explosion) => {
-    io.to(`room:${explosion.roomCode}`).emit('bomb:exploded', explosion);
+  const broadcastMatchFinished = (room) => {
+    if (room?.status === 'finished') {
+      io.to(`room:${room.code}`).emit('game:finished', room);
+    }
+  };
+
+  const broadcastDeparture = (room, wasPlaying) => {
+    broadcastRoom(room);
+
+    if (wasPlaying) {
+      broadcastMatchFinished(room);
+    }
+  };
+
+  const broadcastExplosion = (explosion, updatedRoom, eliminatedPlayerIds) => {
+    const target = io.to(`room:${explosion.roomCode}`);
+
+    target.emit('bomb:exploded', explosion);
+
+    if (eliminatedPlayerIds.length > 0) {
+      target.emit('player:eliminated', {
+        roomCode: explosion.roomCode,
+        eliminatedPlayerIds,
+      });
+    }
+
+    if (eliminatedPlayerIds.length > 0 || updatedRoom.status === 'finished') {
+      broadcastRoom(updatedRoom);
+    }
+
+    broadcastMatchFinished(updatedRoom);
   };
 
   io.use((socket, next) => {
@@ -214,6 +244,30 @@ const registerSocketHandlers = (io) => {
       }
     });
 
+    socket.on('game:reset', (...args) => {
+      const acknowledge = args[args.length - 1];
+      const payloadCount = typeof acknowledge === 'function'
+        ? args.length - 1
+        : args.length;
+
+      if (payloadCount !== 0) {
+        sendAcknowledgment(acknowledge, {
+          ok: false,
+          error: 'Game reset does not accept a payload',
+        });
+        return;
+      }
+
+      try {
+        const updatedRoom = resetGame(roomCode, playerId);
+
+        broadcastRoom(updatedRoom);
+        sendAcknowledgment(acknowledge, { ok: true });
+      } catch (error) {
+        handleRoomError(error, acknowledge);
+      }
+    });
+
     socket.on('room:leave', (acknowledge) => {
       const activeSockets = playerSockets.get(playerId);
 
@@ -228,6 +282,7 @@ const registerSocketHandlers = (io) => {
         return;
       }
 
+      const wasPlaying = getRoomInfo(roomCode).status === 'playing';
       const updatedRoom = leaveRoom(roomCode, playerId);
 
       playerSockets.delete(playerId);
@@ -240,7 +295,7 @@ const registerSocketHandlers = (io) => {
         activeSocket.disconnect();
       });
 
-      broadcastRoom(updatedRoom);
+      broadcastDeparture(updatedRoom, wasPlaying);
     });
 
     socket.on('disconnect', (reason) => {
@@ -260,9 +315,10 @@ const registerSocketHandlers = (io) => {
 
       playerSockets.delete(playerId);
 
+      const wasPlaying = getRoomInfo(roomCode).status === 'playing';
       const updatedRoom = leaveRoom(roomCode, playerId);
 
-      broadcastRoom(updatedRoom);
+      broadcastDeparture(updatedRoom, wasPlaying);
     });
   });
 };

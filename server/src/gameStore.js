@@ -9,20 +9,20 @@ const moveSpeed = 5;
 const maxMovementCredit = moveSpeed * 0.3;
 const movementCredits = new WeakMap();
 
-// Return a snapshot of a player's public game state.
 const serializeGamePlayer = ({
   id,
   nickname,
   position,
   rotationY,
+  alive,
 }) => ({
   id,
   nickname,
   position: { ...position },
   rotationY,
+  alive,
 });
 
-// Validate the structure of a movement update.
 const isValidMovement = (movement) => (
   Number.isFinite(movement?.position?.x)
   && Number.isFinite(movement?.position?.z)
@@ -30,27 +30,33 @@ const isValidMovement = (movement) => (
   && Math.abs(movement.rotationY) <= Math.PI
 );
 
-// Initialize an independent game state for a match.
 export const createGameState = (players) => {
   const spawnPositions = createSpawnPositions(players.length);
 
   return {
     tiles: createMapData(),
     bombs: [],
+    result: null,
     players: players.map(({ id, nickname }, index) => ({
       id,
       nickname,
       position: spawnPositions[index].position,
       rotationY: spawnPositions[index].rotationY,
+      alive: true,
     })),
   };
 };
 
-// Return a snapshot without exposing mutable internal state.
-export const serializeGameState = ({ tiles, players, bombs }) => ({
+export const serializeGameState = ({
+  tiles,
+  players,
+  bombs,
+  result,
+}) => ({
   tiles: tiles.map((row) => [...row]),
   players: players.map(serializeGamePlayer),
   bombs: bombs.map((bomb) => ({ ...bomb })),
+  result: result ? { ...result } : null,
 });
 
 // Remove a player from an active match.
@@ -69,7 +75,6 @@ export const removeGamePlayer = (game, playerId) => {
   return true;
 };
 
-// Validate and apply a player's movement update.
 export const updateGamePlayer = (
   game,
   playerId,
@@ -92,6 +97,10 @@ export const updateGamePlayer = (
     error,
     player: serializeGamePlayer(player),
   });
+
+  if (!player.alive) {
+    return rejectMovement('Player is eliminated');
+  }
 
   if (!isValidMovement(movement)) {
     return rejectMovement('Invalid movement data');

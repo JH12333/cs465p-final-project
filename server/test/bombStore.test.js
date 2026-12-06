@@ -153,3 +153,14 @@ test('allows existing bombs to detonate after their owner leaves', () => {
   assert.equal(detonateGameBomb(game, bomb.id, detonateAt).bombId, bomb.id);
   assert.equal(game.bombs.length, 0);
 });
+
+test('rejects bomb placement by eliminated players', () => {
+  const game = createMatch();
+  game.players[0].alive = false;
+
+  assert.deepEqual(placeGameBomb(game, 'player-1', placedAt), {
+    ok: false,
+    error: 'Player is eliminated',
+  });
+  assert.deepEqual(game.bombs, []);
+});

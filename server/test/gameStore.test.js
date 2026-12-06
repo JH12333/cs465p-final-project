@@ -48,6 +48,7 @@ test('initializes game states for two to four players', () => {
 
     assert.deepEqual(game.tiles, createMapData());
     assert.deepEqual(game.bombs, []);
+    assert.equal(game.result, null);
     assert.equal(game.players.length, playerCount);
 
     game.players.forEach((player, index) => {
@@ -56,6 +57,7 @@ test('initializes game states for two to four players', () => {
         nickname: players[index].nickname,
         position: spawns[index].position,
         rotationY: spawns[index].rotationY,
+        alive: true,
       });
     });
   });
@@ -357,4 +359,42 @@ test('serializes independent bomb state without exposing mutable data', () => {
   assert.equal(first.bombs.length, 1);
   assert.equal(first.bombs[0].row, 1);
   assert.deepEqual(second.bombs, []);
+});
+
+test('rejects movement from eliminated players without changing state', () => {
+  const game = createGameState(createPlayers());
+  game.players[0].alive = false;
+  const original = serializeGameState(game);
+
+  const result = updateGamePlayer(game, 'player-1', {
+    position: { x: -9.5, z: -10 },
+    rotationY: 0,
+  }, 1000);
+
+  assert.deepEqual(result, {
+    ok: false,
+    error: 'Player is eliminated',
+    player: original.players[0],
+  });
+  assert.deepEqual(game, original);
+});
+
+test('serializes elimination and match results without exposing mutable state', () => {
+  const game = createGameState(createPlayers().slice(0, 2));
+  game.players[0].alive = false;
+  game.result = {
+    type: 'winner',
+    winnerId: 'player-2',
+    winnerNickname: 'Bob',
+  };
+
+  const snapshot = serializeGameState(game);
+  assert.equal(snapshot.players[0].alive, false);
+  assert.deepEqual(snapshot.result, game.result);
+
+  snapshot.players[0].alive = true;
+  snapshot.result.winnerId = 'changed';
+
+  assert.equal(game.players[0].alive, false);
+  assert.equal(game.result.winnerId, 'player-2');
 });

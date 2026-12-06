@@ -9,6 +9,7 @@ import {
   joinRoom,
   leaveRoom,
   placePlayerBomb,
+  resetGame,
   RoomError,
   setPlayerReady,
   setRoomStatus,
@@ -404,20 +405,19 @@ test('starts a valid game and prevents further ready or start requests', () => {
   );
 });
 
-const createStartedMatch = () => {
+const createStartedMatch = (extraNicknames = []) => {
   const alice = createRoom('Alice');
   const bob = joinRoom(alice.room.code, 'Bob');
+  const extraPlayers = extraNicknames.map((nickname) => joinRoom(alice.room.code, nickname));
+  const playerIds = [alice, bob, ...extraPlayers].map(({ playerId }) => playerId);
 
-  setPlayerReady(alice.room.code, alice.playerId, true);
-  setPlayerReady(alice.room.code, bob.playerId, true);
+  playerIds.forEach((playerId) => {
+    setPlayerReady(alice.room.code, playerId, true);
+  });
 
-  const room = startGame(
-    alice.room.code,
-    alice.playerId,
-    [alice.playerId, bob.playerId],
-  );
+  const room = startGame(alice.room.code, alice.playerId, playerIds);
 
-  return { alice, bob, room };
+  return { alice, bob, room, extraPlayers };
 };
 
 test('initializes shared game state when a match starts', () => {
@@ -432,6 +432,7 @@ test('initializes shared game state when a match starts', () => {
     nickname: 'Alice',
     position: { x: -10, z: -10 },
     rotationY: -Math.PI / 2,
+    alive: true,
   });
 
   assert.deepEqual(room.game.players[1], {
@@ -439,6 +440,7 @@ test('initializes shared game state when a match starts', () => {
     nickname: 'Bob',
     position: { x: 10, z: -10 },
     rotationY: Math.PI / 2,
+    alive: true,
   });
 
   assert.deepEqual(getRoomInfo(room.code), room);
@@ -519,6 +521,12 @@ test('removes departing players from room and game state', () => {
     bob.playerId,
   );
 
+  assert.equal(updatedRoom.status, 'finished');
+  assert.deepEqual(updatedRoom.game.result, {
+    type: 'winner',
+    winnerId: alice.playerId,
+    winnerNickname: 'Alice',
+  });
   assert.equal(updatedRoom.players.length, 1);
   assert.equal(updatedRoom.game.players.length, 1);
 
@@ -595,9 +603,14 @@ test('stores accepted bombs without exposing timers or allowing duplicates', (t)
 test('automatically detonates bombs after their owner leaves', {
   timeout: 10000,
 }, async (t) => {
-  const { alice, bob, room } = createStartedMatch();
+  const { alice, bob, room, extraPlayers } = createStartedMatch(['Charlie']);
   const other = createStartedMatch();
-  t.after(() => leaveRoom(room.code, bob.playerId));
+  t.after(() => {
+    leaveRoom(room.code, bob.playerId);
+    leaveRoom(room.code, extraPlayers[0].playerId);
+    leaveRoom(other.room.code, other.alice.playerId);
+    leaveRoom(other.room.code, other.bob.playerId);
+  });
 
   const events = [];
 
@@ -631,6 +644,8 @@ test('automatically detonates bombs after their owner leaves', {
 
   const { game } = getRoomInfo(room.code);
 
+  assert.equal(getRoomInfo(room.code).status, 'playing');
+  assert.equal(game.result, null);
   assert.equal(game.bombs.length, 0);
   assert.equal(game.tiles[1][3], tileTypes.EMPTY);
   assert.equal(game.tiles[3][1], tileTypes.EMPTY);
@@ -664,6 +679,8 @@ test('cancels pending explosions when rooms are deleted or matches reset', {
   assert.equal(leaveRoom(deleted.room.code, deleted.bob.playerId), null);
 
   setRoomStatus(reset.room.code, 'waiting');
+  setPlayerReady(reset.room.code, reset.alice.playerId, true);
+  setPlayerReady(reset.room.code, reset.bob.playerId, true);
 
   const nextMatch = startGame(
     reset.room.code,
@@ -678,4 +695,103 @@ test('cancels pending explosions when rooms are deleted or matches reset', {
   assert.deepEqual(getRoomInfo(reset.room.code).game, nextMatch.game);
   assert.deepEqual(nextMatch.game.bombs, []);
   assert.deepEqual(nextMatch.game.tiles, createMapData());
+});
+
+test('finishes a match after an explosion and cancels remaining bombs', {
+  timeout: 10000,
+}, async (t) => {
+  const { alice, bob, room } = createStartedMatch();
+  t.after(() => leaveRoom(room.code, alice.playerId));
+  const events = [];
+  const onExploded = (event, snapshot, eliminatedPlayerIds) => {
+    events.push({ event, snapshot, eliminatedPlayerIds });
+  };
+
+  const first = placePlayerBomb(room.code, alice.playerId, onExploded);
+  const second = placePlayerBomb(room.code, bob.playerId, onExploded);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+
+  await delay(bombDelay + 100);
+
+  assert.equal(events.length, 1);
+  const finished = getRoomInfo(room.code);
+  assert.equal(events[0].event.bombId, first.bomb.id);
+  assert.deepEqual(events[0].eliminatedPlayerIds, [alice.playerId]);
+  assert.deepEqual(events[0].snapshot, finished);
+  assert.equal(finished.status, 'finished');
+  assert.equal(finished.players.length, 2);
+  assert.deepEqual(finished.game.players.map(({ alive }) => alive), [false, true]);
+  assert.deepEqual(finished.game.result, {
+    type: 'winner',
+    winnerId: bob.playerId,
+    winnerNickname: 'Bob',
+  });
+  assert.deepEqual(finished.game.bombs, []);
+  assert.equal(finished.game.tiles[1][3], tileTypes.EMPTY);
+  assert.equal(finished.game.tiles[1][9], tileTypes.CRATE);
+  assert.throws(() => placePlayerBomb(room.code, bob.playerId), { status: 409 });
+  assert.throws(() => updatePlayerMovement(room.code, bob.playerId, {}), { status: 409 });
+
+  const updated = leaveRoom(room.code, bob.playerId);
+  assert.deepEqual(updated.game.result, finished.game.result);
+});
+
+test('keeps eliminated players in an active room but rejects their actions', {
+  timeout: 10000,
+}, async (t) => {
+  const { alice, bob, room, extraPlayers } = createStartedMatch(['Charlie']);
+  t.after(() => {
+    [alice, bob, ...extraPlayers].forEach(({ playerId }) => leaveRoom(room.code, playerId));
+  });
+  assert.equal(placePlayerBomb(room.code, alice.playerId).ok, true);
+
+  await delay(bombDelay + 100);
+
+  const current = getRoomInfo(room.code);
+  assert.equal(current.status, 'playing');
+  assert.equal(current.players.length, 3);
+  assert.equal(current.game.players[0].alive, false);
+  assert.equal(current.game.result, null);
+  assert.deepEqual(placePlayerBomb(room.code, alice.playerId), {
+    ok: false,
+    error: 'Player is eliminated',
+  });
+  assert.deepEqual(updatePlayerMovement(room.code, alice.playerId, {
+    position: { x: -9.5, z: -10 },
+    rotationY: 0,
+  }), {
+    ok: false,
+    error: 'Player is eliminated',
+    player: current.game.players[0],
+  });
+});
+
+test('resets only finished matches and requires all remaining players to ready again', () => {
+  const { alice, bob, room, extraPlayers } = createStartedMatch(['Charlie']);
+  const [charlie] = extraPlayers;
+  assert.throws(() => resetGame(room.code, 'unknown'), { status: 404 });
+  assert.throws(() => resetGame(room.code, alice.playerId), { status: 409 });
+
+  leaveRoom(room.code, charlie.playerId);
+  assert.equal(getRoomInfo(room.code).status, 'playing');
+  leaveRoom(room.code, bob.playerId);
+  assert.equal(getRoomInfo(room.code).game.result.winnerId, alice.playerId);
+
+  const waiting = resetGame(room.code, alice.playerId);
+  assert.equal(waiting.status, 'waiting');
+  assert.equal('game' in waiting, false);
+  assert.ok(waiting.players.every(({ ready }) => !ready));
+  assert.throws(() => resetGame(room.code, alice.playerId), { status: 409 });
+
+  const next = joinRoom(room.code, 'Next');
+  const ids = [alice.playerId, next.playerId];
+  assert.throws(() => startGame(room.code, alice.playerId, ids), { status: 409 });
+  ids.forEach((id) => setPlayerReady(room.code, id, true));
+  const restarted = startGame(room.code, alice.playerId, ids);
+  assert.deepEqual(restarted.game.tiles, createMapData());
+  assert.deepEqual(restarted.game.bombs, []);
+  assert.equal(restarted.game.result, null);
+  assert.ok(restarted.game.players.every(({ alive }) => alive));
+  ids.forEach((id) => leaveRoom(room.code, id));
 });

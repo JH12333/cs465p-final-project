@@ -6,6 +6,7 @@ import {
   serializeGameState,
   updateGamePlayer,
 } from './gameStore.js';
+import { determineMatchResult, eliminatePlayers } from './matchStore.js';
 
 const rooms = new Map();
 const minPlayersPerRoom = 2;
@@ -83,6 +84,23 @@ const clearBombTimers = (room) => {
   room.bombTimers.clear();
 };
 
+const finishMatchIfNeeded = (room) => {
+  if (room.status !== 'playing' || !room.game) {
+    return;
+  }
+
+  const result = determineMatchResult(room.game);
+
+  if (!result) {
+    return;
+  }
+
+  room.game.result = result;
+  room.status = 'finished';
+  clearBombTimers(room);
+  room.game.bombs.length = 0;
+};
+
 const scheduleBomb = (room, bomb, onExploded) => {
   const game = room.game;
   const { id, detonateAt } = bomb;
@@ -108,7 +126,14 @@ const scheduleBomb = (room, bomb, onExploded) => {
     const explosion = detonateGameBomb(game, id, now);
 
     if (explosion) {
-      onExploded?.({ roomCode: room.code, ...explosion });
+      const eliminatedPlayerIds = eliminatePlayers(game, explosion.affectedTiles);
+      finishMatchIfNeeded(room);
+
+      onExploded?.(
+        { roomCode: room.code, ...explosion },
+        serializeRoom(room),
+        eliminatedPlayerIds,
+      );
     }
   };
 
@@ -195,6 +220,8 @@ export const leaveRoom = (code, playerId) => {
     return null;
   }
 
+  finishMatchIfNeeded(room);
+
   return serializeRoom(room);
 };
 
@@ -208,11 +235,29 @@ export const setRoomStatus = (code, status) => {
   if (status === 'waiting') {
     clearBombTimers(room);
     room.game = null;
+
+    room.players.forEach((player) => {
+      player.ready = false;
+    });
   }
 
   room.status = status;
 
   return serializeRoom(room);
+};
+
+export const resetGame = (code, playerId) => {
+  const room = findRoom(code);
+
+  if (!room.players.some(({ id }) => id === playerId)) {
+    throw new RoomError('Player not found', 404);
+  }
+
+  if (room.status !== 'finished') {
+    throw new RoomError('Game is not finished', 409);
+  }
+
+  return setRoomStatus(room.code, 'waiting');
 };
 
 export const setPlayerReady = (code, playerId, ready) => {
