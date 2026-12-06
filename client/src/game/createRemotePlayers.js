@@ -65,7 +65,7 @@ const createRemotePlayers = (scene) => {
     const activePlayerIds = new Set();
 
     playerStates.forEach((playerState) => {
-      if (playerState.id === localPlayerId) {
+      if (playerState.id === localPlayerId || playerState.alive === false) {
         return;
       }
 

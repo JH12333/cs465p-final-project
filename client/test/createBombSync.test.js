@@ -145,3 +145,68 @@ test('does not allow new requests after disposal and acknowledgment', () => {
   assert.equal(sync.placeBomb(), false);
   assert.equal(requests.length, 1);
 });
+
+test('rejects bomb placement while disabled', () => {
+  const { requests, confirmMovement, sync } = createFixture();
+
+  sync.setEnabled(false);
+
+  assert.equal(sync.placeBomb(), false);
+  confirmMovement();
+  assert.equal(requests.length, 0);
+});
+
+test('does not send queued bomb placement after disabling', () => {
+  const { requests, confirmMovement, sync } = createFixture();
+
+  assert.equal(sync.placeBomb(), true);
+  sync.setEnabled(false);
+  confirmMovement();
+
+  assert.equal(requests.length, 0);
+  assert.equal(sync.placeBomb(), false);
+});
+
+test('ignores stale queued actions after re-enabling', () => {
+  const { requests, confirmMovement, sync } = createFixture();
+
+  assert.equal(sync.placeBomb(), true);
+  sync.setEnabled(false);
+  sync.setEnabled(true);
+  confirmMovement();
+
+  assert.equal(requests.length, 0);
+  assert.equal(sync.placeBomb(), true);
+  confirmMovement();
+  assert.equal(requests.length, 1);
+});
+
+test('keeps pending requests until acknowledgment after disabling', () => {
+  const { requests, confirmMovement, sync } = createFixture();
+
+  assert.equal(sync.placeBomb(), true);
+  confirmMovement();
+  sync.setEnabled(false);
+  sync.setEnabled(true);
+
+  assert.equal(sync.placeBomb(), false);
+  assert.equal(requests.length, 1);
+
+  requests[0].args[0](null, { ok: true });
+
+  assert.equal(sync.placeBomb(), true);
+  confirmMovement();
+  assert.equal(requests.length, 2);
+});
+
+test('cannot re-enable disposed bomb synchronization', () => {
+  const { requests, confirmMovement, sync } = createFixture();
+
+  sync.setEnabled(false);
+  sync.dispose();
+  sync.setEnabled(true);
+
+  assert.equal(sync.placeBomb(), false);
+  confirmMovement();
+  assert.equal(requests.length, 0);
+});

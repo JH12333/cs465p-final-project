@@ -5,7 +5,9 @@ const createPlayerSync = (socket, camera) => {
   let lastSendTime = -Infinity;
   let isPending = false;
   let isDisposed = false;
+  let isEnabled = true;
   let pendingAction = null;
+  let syncGeneration = 0;
 
   // The multiplayer camera uses YXZ rotation order, like PointerLockControls.
   const getMovement = () => {
@@ -38,7 +40,7 @@ const createPlayerSync = (socket, camera) => {
   };
 
   const completeAction = (action) => {
-    if (!action || pendingAction !== action) {
+    if (isDisposed || !isEnabled || !action || pendingAction !== action) {
       return;
     }
 
@@ -50,6 +52,8 @@ const createPlayerSync = (socket, camera) => {
   };
 
   const sendMovement = (time, movement, action) => {
+    const generation = syncGeneration;
+
     lastSendTime = time;
     lastSentMovement = movement;
     isPending = true;
@@ -60,6 +64,11 @@ const createPlayerSync = (socket, camera) => {
       }
 
       isPending = false;
+
+      // Ignore acknowledgments from an outdated synchronization state.
+      if (!isEnabled || generation !== syncGeneration) {
+        return;
+      }
 
       if (error || !response?.ok) {
         pendingAction = null;
@@ -79,7 +88,7 @@ const createPlayerSync = (socket, camera) => {
 
   return {
     update(time) {
-      if (isDisposed) {
+      if (isDisposed || !isEnabled) {
         return;
       }
 
@@ -110,7 +119,7 @@ const createPlayerSync = (socket, camera) => {
 
     // Capture the position at the time the player requests an action.
     syncBeforeAction(action) {
-      if (isDisposed || !socket.connected || pendingAction) {
+      if (isDisposed || !isEnabled || !socket.connected || pendingAction) {
         return false;
       }
 
@@ -120,6 +129,20 @@ const createPlayerSync = (socket, camera) => {
       };
 
       return true;
+    },
+
+    setEnabled(enabled) {
+      if (isDisposed || isEnabled === enabled) {
+        return;
+      }
+
+      isEnabled = enabled;
+      syncGeneration += 1;
+
+      if (!isEnabled) {
+        pendingAction = null;
+        lastSentMovement = null;
+      }
     },
 
     dispose() {

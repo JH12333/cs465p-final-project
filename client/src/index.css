@@ -39,6 +39,11 @@ body {
   pointer-events: none;
 }
 
+.eliminated-overlay p:first-child {
+  font-size: 20px;
+  font-weight: bold;
+}
+
 .game-scene.is-playing::after {
   content: '';
   position: absolute;
