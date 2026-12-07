@@ -6,6 +6,7 @@ import {
 } from 'react';
 import MainMenu from './components/MainMenu';
 import Lobby from './components/Lobby';
+import GameOver from './components/GameOver';
 import GameScene from './game/GameScene';
 import { tileTypes } from './game/mapData';
 import { createRoom, joinRoom } from './services/roomApi';
@@ -117,6 +118,10 @@ const App = function App() {
       handleRoomUpdate(updatedRoom);
     };
 
+    const handleGameFinished = (updatedRoom) => {
+      handleRoomUpdate(updatedRoom);
+    };
+
     // Merge a single validated movement into the current game snapshot.
     const handlePlayerMoved = ({ roomCode, player }) => {
       if (socketRef.current !== socket || roomCode !== session.roomCode) {
@@ -138,6 +143,38 @@ const App = function App() {
             ...currentRoom.game,
             players: currentRoom.game.players.map((currentPlayer) => (
               currentPlayer.id === player.id ? player : currentPlayer
+            )),
+          },
+        };
+      });
+    };
+
+    // Apply authoritative player elimination updates.
+    const handlePlayerEliminated = ({
+      roomCode,
+      eliminatedPlayerIds,
+    }) => {
+      if (socketRef.current !== socket || roomCode !== session.roomCode) {
+        return;
+      }
+
+      setRoom((currentRoom) => {
+        if (
+          currentRoom?.code !== roomCode
+          || currentRoom.status !== 'playing'
+          || !currentRoom.game
+        ) {
+          return currentRoom;
+        }
+
+        return {
+          ...currentRoom,
+          game: {
+            ...currentRoom.game,
+            players: currentRoom.game.players.map((player) => (
+              eliminatedPlayerIds.includes(player.id)
+                ? { ...player, alive: false }
+                : player
             )),
           },
         };
@@ -233,7 +270,9 @@ const App = function App() {
     socket.on('connect_error', handleConnectError);
     socket.on('room:update', handleRoomUpdate);
     socket.on('game:started', handleGameStarted);
+    socket.on('game:finished', handleGameFinished);
     socket.on('player:moved', handlePlayerMoved);
+    socket.on('player:eliminated', handlePlayerEliminated);
     socket.on('bomb:placed', handleBombPlaced);
     socket.on('bomb:exploded', handleBombExploded);
 
@@ -245,7 +284,9 @@ const App = function App() {
       socket.off('connect_error', handleConnectError);
       socket.off('room:update', handleRoomUpdate);
       socket.off('game:started', handleGameStarted);
+      socket.off('game:finished', handleGameFinished);
       socket.off('player:moved', handlePlayerMoved);
+      socket.off('player:eliminated', handlePlayerEliminated);
       socket.off('bomb:placed', handleBombPlaced);
       socket.off('bomb:exploded', handleBombExploded);
 
@@ -362,6 +403,10 @@ const App = function App() {
     sendRoomAction('game:start');
   };
 
+  const handleResetGame = () => {
+    sendRoomAction('game:reset');
+  };
+
   const handleLeaveRoom = () => {
     sendRoomAction('room:leave');
   };
@@ -372,6 +417,12 @@ const App = function App() {
     && gameSocket
     && room?.status === 'playing'
     && room.game?.players.some(({ id }) => id === session.playerId),
+  );
+
+  const isMatchFinished = Boolean(
+    session
+    && room?.status === 'finished'
+    && room.game?.result,
   );
 
   if (isPlayingLocal || isPlayingMultiplayer) {
@@ -414,6 +465,22 @@ const App = function App() {
         >
           {isPlayingLocal ? 'Back to Menu' : 'Leave Game'}
         </button>
+      </main>
+    );
+  }
+
+  if (isMatchFinished) {
+    return (
+      <main>
+        <GameOver
+          result={room.game.result}
+          playerId={session.playerId}
+          isConnected={isConnected}
+          isActionPending={isActionPending}
+          error={error}
+          onReturnToLobby={handleResetGame}
+          onLeaveRoom={handleLeaveRoom}
+        />
       </main>
     );
   }

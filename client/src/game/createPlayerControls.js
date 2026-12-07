@@ -4,13 +4,7 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 const moveSpeed = 5;
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 
-const createPlayerControls = (
-  camera,
-  domElement,
-  onLockChange,
-  playerCollision,
-  onPlaceBomb,
-) => {
+const createPlayerControls = (camera, domElement, onLockChange, playerCollision, onPlaceBomb) => {
   const controls = new PointerLockControls(camera, domElement);
   const pressedKeys = new Set();
   const movement = new Vector2();
@@ -18,8 +12,10 @@ const createPlayerControls = (
   const forwardDirection = new Vector3();
   const displacement = new Vector3();
 
+  let isEnabled = true;
+
   const handleKeyDown = (event) => {
-    if (!controls.isLocked) {
+    if (!isEnabled || !controls.isLocked) {
       return;
     }
 
@@ -46,7 +42,7 @@ const createPlayerControls = (
       return;
     }
 
-    if (controls.isLocked) {
+    if (isEnabled && controls.isLocked) {
       event.preventDefault();
     }
 
@@ -54,14 +50,20 @@ const createPlayerControls = (
   };
 
   const handleCanvasClick = () => {
-    if (!controls.isLocked) {
+    if (isEnabled && !controls.isLocked) {
       controls.lock();
     }
   };
 
   const handleLock = () => {
-    // Reset stale input whenever the player enters pointer lock.
     pressedKeys.clear();
+
+    // Reject a pending pointer lock request after controls are disabled.
+    if (!isEnabled) {
+      controls.unlock();
+      return;
+    }
+
     onLockChange(true);
   };
 
@@ -85,7 +87,7 @@ const createPlayerControls = (
 
   return {
     update(deltaTime) {
-      if (!controls.isLocked) {
+      if (!isEnabled || !controls.isLocked) {
         return;
       }
 
@@ -114,13 +116,28 @@ const createPlayerControls = (
         .addScaledVector(forwardDirection, movement.y);
 
       // Resolve movement against map obstacles.
-      const nextPosition = playerCollision.move(
-        camera.position,
-        displacement.x,
-        displacement.z,
-      );
+      const nextPosition = playerCollision.move(camera.position, displacement.x, displacement.z);
 
       camera.position.set(nextPosition.x, camera.position.y, nextPosition.z);
+    },
+
+    setEnabled(enabled) {
+      if (isEnabled === enabled) {
+        return;
+      }
+
+      isEnabled = enabled;
+      controls.enabled = enabled;
+
+      if (!isEnabled) {
+        pressedKeys.clear();
+
+        if (domElement.ownerDocument.pointerLockElement === domElement) {
+          controls.unlock();
+        }
+
+        onLockChange(false);
+      }
     },
 
     dispose() {
@@ -132,7 +149,11 @@ const createPlayerControls = (
       controls.removeEventListener('lock', handleLock);
       controls.removeEventListener('unlock', handleUnlock);
 
-      if (controls.isLocked) {
+      isEnabled = false;
+      controls.enabled = false;
+      pressedKeys.clear();
+
+      if (domElement.ownerDocument.pointerLockElement === domElement) {
         controls.unlock();
       }
 

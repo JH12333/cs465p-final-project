@@ -42,6 +42,10 @@ const GameScene = function GameScene({
   const tiles = game?.tiles;
   const explosions = game?.explosions;
 
+  const canPlay = !game || game.players.some(
+    ({ id, alive }) => id === localPlayerId && alive === true,
+  );
+
   useEffect(() => {
     const container = containerRef.current;
 
@@ -91,11 +95,6 @@ const GameScene = function GameScene({
     // Manage bomb rendering in both local and multiplayer modes.
     const bombManager = createBombManager(scene, gameMap);
 
-    gameSystemsRef.current = {
-      gameMap,
-      bombManager,
-    };
-
     // Create the remote player rendering system.
     const remotePlayers = createRemotePlayers(scene);
     remotePlayersRef.current = remotePlayers;
@@ -122,6 +121,14 @@ const GameScene = function GameScene({
         }
       },
     );
+
+    gameSystemsRef.current = {
+      gameMap,
+      bombManager,
+      playerControls,
+      playerSync,
+      bombSync,
+    };
 
     // Add ambient lighting
     const ambientLight = new AmbientLight(0xffffff, 1.2);
@@ -202,6 +209,21 @@ const GameScene = function GameScene({
     };
   }, [initialGame, localPlayerId, socket, spawnRow, spawnColumn]);
 
+  // Enable input and network actions only for active players.
+  useEffect(() => {
+    const gameSystems = gameSystemsRef.current;
+
+    if (!gameSystems) {
+      return;
+    }
+
+    const { playerControls, playerSync, bombSync } = gameSystems;
+
+    playerControls.setEnabled(canPlay);
+    playerSync?.setEnabled(canPlay);
+    bombSync?.setEnabled(canPlay);
+  }, [canPlay, initialGame, localPlayerId, socket, spawnRow, spawnColumn]);
+
   // Update remote player models without recreating the game scene.
   useEffect(() => {
     // Adapt the server's rotationY field to the existing rendering interface.
@@ -267,9 +289,16 @@ const GameScene = function GameScene({
   return (
     <div
       ref={containerRef}
-      className={`game-scene${isPlaying ? ' is-playing' : ''}`}
+      className={`game-scene${isPlaying && canPlay ? ' is-playing' : ''}`}
     >
-      {!isPlaying && (
+      {!canPlay && (
+        <div className="controls-hint eliminated-overlay" role="status">
+          <p>You Have Been Eliminated</p>
+          <p>Waiting for the match to finish...</p>
+        </div>
+      )}
+
+      {canPlay && !isPlaying && (
         <div className="controls-hint">
           <p>Click to play</p>
           <p>WASD: Move | Mouse: Look around | Esc: Unlock</p>

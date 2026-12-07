@@ -294,3 +294,91 @@ test('cancels queued actions when disconnected or disposed', () => {
     false,
   );
 });
+
+test('stops movement and cancels queued actions when disabled', () => {
+  const { camera, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+
+  sync.setEnabled(false);
+  sync.update(0);
+
+  assert.equal(requests.length, 0);
+  assert.equal(calls, 0);
+  assert.equal(
+    sync.syncBeforeAction(() => {}),
+    false,
+  );
+
+  sync.setEnabled(true);
+  sync.update(50);
+  requests[0].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 0);
+});
+
+test('does not run pending actions after disabling during movement', () => {
+  const { camera, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+  sync.update(0);
+
+  sync.setEnabled(false);
+  requests[0].acknowledge(null, { ok: true });
+  sync.update(50);
+
+  assert.equal(requests.length, 1);
+  assert.equal(calls, 0);
+});
+
+test('ignores position corrections while disabled', () => {
+  const { camera, requests, sync } = createFixture();
+
+  camera.position.x = -9.9;
+  sync.update(0);
+  sync.setEnabled(false);
+
+  requests[0].acknowledge(null, {
+    ok: false,
+    player: { position: { x: -10, z: -10 }, rotationY: 0 },
+  });
+
+  assert.equal(camera.position.x, -9.9);
+});
+
+test('ignores stale acknowledgments after re-enabling synchronization', () => {
+  const { camera, requests, sync } = createFixture();
+  let calls = 0;
+
+  camera.position.x = -9.9;
+  sync.update(0);
+  sync.setEnabled(false);
+  sync.setEnabled(true);
+
+  sync.syncBeforeAction(() => {
+    calls += 1;
+  });
+
+  requests[0].acknowledge(null, {
+    ok: false,
+    player: { position: { x: -10, z: -10 }, rotationY: 0 },
+  });
+
+  assert.equal(camera.position.x, -9.9);
+
+  sync.update(50);
+
+  assert.equal(requests.length, 2);
+
+  requests[1].acknowledge(null, { ok: true });
+
+  assert.equal(calls, 1);
+});
