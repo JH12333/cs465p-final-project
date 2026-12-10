@@ -406,7 +406,40 @@ Both services are configured for automatic deployment when relevant changes are 
 - Gameplay requires a browser with WebGL and pointer-lock support; keyboard and mouse controls are provided rather than touch controls.
 - A disconnected player is removed after their last socket closes; there is no persistent match recovery or automatic session restoration after a disconnect.
 
+## External Sources and References
+
+### Frontend
+
+- [React](https://react.dev/) and [React DOM](https://react.dev/reference/react-dom) — Components, Hooks, and DOM rendering.
+- [Three.js](https://threejs.org/docs/) — 3D graphics, controls, models, and resource management.
+- [Vite](https://vite.dev/) — Development server and production build.
+
+### Backend
+
+- [Node.js](https://nodejs.org/docs/latest-v22.x/api/) — Backend JavaScript runtime.
+- [Express](https://expressjs.com/) — HTTP routes and middleware.
+- [CORS Middleware](https://expressjs.com/en/resources/middleware/cors.html) — Cross-origin configuration.
+
+### Communication
+
+- [Socket.IO](https://socket.io/docs/v4/) — Real-time communication between the frontend and backend.
+
+### Testing and Code Quality
+
+- [Node.js Test Runner](https://nodejs.org/api/test.html) — Automated testing.
+- [ESLint](https://eslint.org/) — Code analysis and linting.
+- [Airbnb JavaScript Style Guide](https://github.com/airbnb/javascript) — Code style reference.
+
+### Development and Deployment
+
+- [MDN Web Docs](https://developer.mozilla.org/) — JavaScript and web API references.
+- [npm](https://docs.npmjs.com/) — Dependency management.
+- [Git](https://git-scm.com/doc) — Version control.
+- [GitHub Documentation](https://docs.github.com/) — Repository management, issues, pull requests, and code reviews.
+- [Render Documentation](https://render.com/docs) — Production deployment and hosting.
+
 ## AI Usage
+
 This project was developed with the assistance and guidance of ChatGPT.
 
 ## Course
